@@ -6,7 +6,7 @@ import { Pod, SimPod } from './pod.js';
 // less than the treadmill, lower it if it counts more (e.g. 1.03 = +3 %).
 const CALIBRATION = 1.0;
 
-const VIEW_METRES = 150;          // terrain across the screen
+const VIEW_METRES = Number(new URLSearchParams(location.search).get('view')) || 400; // terrain across the screen (m)
 const RUN_KEY = 'sedona-run-v1';
 const UNIT_KEY = 'sedona-units';
 const UNITS = { km: { len: 1000, label: 'km' }, mi: { len: 1609.344, label: 'mi' } };
@@ -46,7 +46,10 @@ function saveRun() {
 
 // ---------- pod ----------
 let lastTotal = null, lastPktTime = 0, lastSpeedTime = 0, lastDistTime = 0, speed = 0, speedEma = 0;
-let hasTotal = false, speedCount = 0; // once a device has sent total distance, only its changes count
+let hasTotal = false, speedCount = 0; // once a footpod has sent total distance, only its changes count
+// Treadmill: distance is instantaneous speed integrated over real time between speed packets.
+// The treadmill's own total distance is ignored (on some models it only steps every 100 m).
+let tmSpeed = null, runFrom = 0; // last treadmill speed (m/s); performance.now() of the last Start
 let conn = 'idle'; // idle | connecting | connected | lost
 const PodClass = SIM ? SimPod : Pod;
 const pod = new PodClass(onPacket, onPodState, SIM_FACTOR);
@@ -56,14 +59,42 @@ function onPodState(s) {
   if (s === 'connected') conn = 'connected';
   if (s === 'disconnected') {
     conn = 'lost';
-    lastTotal = null; lastPktTime = 0; lastSpeedTime = 0; speedEma = 0; hasTotal = false; speedCount = 0;
+    // counted up to the last packet only: the gap while the link dropped is never counted
+    lastTotal = null; lastPktTime = 0; lastSpeedTime = 0; speedEma = 0; hasTotal = false; speedCount = 0; tmSpeed = null;
     if (run.state === 'running') pause(); // keep the run; Connect, then Start resumes
   }
   updateButtons();
 }
 
+const TM_MAX_GAP = 5; // s; a longer silence while connected is not counted
+
+// Running time between the previous treadmill packet and t (never before Start, never paused).
+function treadmillSpan(t) {
+  if (!lastSpeedTime || run.state !== 'running') return 0;
+  const dt = (t - Math.max(lastSpeedTime, runFrom)) / 1000;
+  return dt > 0 && t - lastSpeedTime <= TM_MAX_GAP * 1000 ? dt : 0;
+}
+function onTreadmill(p, t) {
+  lastPktTime = t;
+  if (p.speed == null) return; // split packet without a speed field
+  const dt = treadmillSpan(t);
+  if (dt > 0) addDistance(((tmSpeed ?? p.speed) + p.speed) / 2 * dt); // trapezoid over the interval
+  const dts = lastSpeedTime ? (t - lastSpeedTime) / 1000 : 0;
+  speed = p.speed; tmSpeed = p.speed;
+  speedEma = speedEma ? speedEma + (speed - speedEma) * (1 - Math.exp(-dts / 4)) : speed;
+  lastSpeedTime = t;
+}
+// On pause, stop or disconnect: count the time since the last packet at the last known speed.
+function flushTreadmill() {
+  if (pod.kind !== 'treadmill' || tmSpeed == null) return;
+  const t = performance.now(), dt = treadmillSpan(t);
+  if (dt > 0) addDistance(tmSpeed * dt);
+  lastSpeedTime = t;
+}
+
 function onPacket(p, t, kind) {
-  const cal = kind === 'treadmill' ? 1 : CALIBRATION;
+  if (kind === 'treadmill') return onTreadmill(p, t);
+  const cal = CALIBRATION;
   if (p.speed != null) { // split treadmill packets may carry no speed
     const dts = lastSpeedTime ? (t - lastSpeedTime) / 1000 : 0;
     speed = p.speed * cal;
@@ -116,11 +147,13 @@ async function start() {
   }
   requestWakeLock();
   run.state = 'running';
-  segStart = Date.now();
+  segStart = Date.now(); runFrom = performance.now();
   saveRun(); updateButtons(); updateStats();
 }
 function pause() {
   if (run.state !== 'running') return;
+  flushTreadmill();
+  if (run.state !== 'running') return; // the flush may have finished the loop
   run.activeMs = elapsed(); segStart = null; run.state = 'paused';
   saveRun(); updateButtons(); updateStats();
 }
@@ -134,6 +167,8 @@ function stopRun() {
     return;
   }
   disarmStop();
+  if (run.state === 'running') flushTreadmill();
+  if (ended()) return;
   run.activeMs = elapsed(); segStart = null; run.state = 'stopped'; run.finishedAt = Date.now();
   saveRun(); updateButtons(); updateStats();
 }
@@ -238,20 +273,21 @@ setInterval(() => {
 
 // ---------- map view ----------
 // The world is drawn in a worker as 256x256 chunks of "world pixels" (1 m = 4.5 px east-west).
-// Here they are scaled up by an integer factor P and scrolled with device-pixel precision,
-// so the arrow stays in the middle of the screen.
+// The zoom P (device px per world px) is fractional, so the view uses "sharp bilinear" scaling:
+// chunks are drawn nearest-neighbour at the integer scale N = ceil(P) into an intermediate canvas,
+// aligned to whole world pixels (no seams), which is then scaled to P with smoothing and placed
+// with sub-pixel precision. Pixels stay crisp, scrolling is smooth and nothing shimmers.
 const ctx = el.view.getContext('2d', { alpha: false });
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
 const chunks = new Map(); // key -> ImageBitmap
 const pending = new Set();
-let samples = null, P = 4, devW = 0, devH = 0, dirty = true;
-let ov = null, octx = null; // low-res overlay (blue trail), world-pixel resolution
+let samples = null, P = 1, N = 1, devW = 0, devH = 0, AS = 3, dirty = true, firstFill = true;
+let mid = null, mctx = null, vw = 0, vh = 0, midKey = ''; // intermediate canvas, (vw x vh) world px at scale N
 
 worker.onmessage = async (ev) => {
   const m = ev.data;
   if (m.type === 'ready') {
     samples = m.samples;
-    el.loading.hidden = true;
     dirty = true;
   } else if (m.type === 'chunk') {
     const img = new ImageData(new Uint8ClampedArray(m.buf), CHUNK, CHUNK);
@@ -267,11 +303,15 @@ worker.onerror = () => { el.loading.textContent = 'Could not draw the map'; };
 function resize() {
   const dpr = window.devicePixelRatio || 1;
   devW = Math.round(innerWidth * dpr); devH = Math.round(innerHeight * dpr);
-  el.view.width = devW; el.view.height = devH;
-  P = Math.max(1, Math.round(devW / (VIEW_METRES * PX)));
-  ov = document.createElement('canvas');
-  ov.width = Math.ceil(devW / P) + 2; ov.height = Math.ceil(devH / P) + 2;
-  octx = ov.getContext('2d');
+  if (el.view.width !== devW || el.view.height !== devH) { el.view.width = devW; el.view.height = devH; }
+  P = Math.max(0.5, devW / (VIEW_METRES * PX));
+  N = Math.max(1, Math.ceil(P - 0.05)); // integer prescale; a P just over an integer rounds down
+  AS = Math.max(2, Math.round(dpr * 1.15)); // arrow scale, independent of the zoom
+  vw = Math.ceil(devW / P) + 3; vh = Math.ceil(devH / P) + 3;
+  if (!mid) { mid = document.createElement('canvas'); }
+  mid.width = vw * N; mid.height = vh * N;
+  mctx = mid.getContext('2d', { alpha: false });
+  midKey = '';
   dirty = true;
 }
 addEventListener('resize', resize);
@@ -315,7 +355,7 @@ function frame(now) {
       heading += dh * (1 - Math.exp(-dt / 0.35));
     }
   }
-  if (dirty || Math.abs(x - camX) > 0.01 || Math.abs(y - camY) > 0.01 || drawnD !== camD) {
+  if (dirty || firstFill || Math.abs(x - camX) > 0.005 || Math.abs(y - camY) > 0.005 || drawnD !== camD) {
     camX = x; camY = y;
     draw();
   }
@@ -324,62 +364,82 @@ requestAnimationFrame(frame);
 
 let drawnD = -1;
 function draw() {
-  dirty = false; drawnD = camD;
+  drawnD = camD;
   const left = camX - devW / (2 * P), topY = camY - devH / (2 * P);
   const bx = Math.floor(left), by = Math.floor(topY);
-  const ox = Math.round((left - bx) * P), oy = Math.round((topY - by) * P);
-  ctx.imageSmoothingEnabled = false;
-  ctx.fillStyle = '#c25f36';
-  ctx.fillRect(0, 0, devW, devH);
+  const { x, y, a } = samples;
+  let kRun = 0; // samples already run
+  { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= camD) lo = m + 1; else hi = m; } kRun = lo; }
 
-  // chunks: visible ones first, then a ring around them
-  const cx0 = Math.floor(bx / CHUNK), cx1 = Math.floor((bx + ov.width) / CHUNK);
-  const cy0 = Math.floor(by / CHUNK), cy1 = Math.floor((by + ov.height) / CHUNK);
+  // chunks in view, plus a ring around them to prefetch
+  const cx0 = Math.floor(bx / CHUNK), cx1 = Math.floor((bx + vw) / CHUNK);
+  const cy0 = Math.floor(by / CHUNK), cy1 = Math.floor((by + vh) / CHUNK);
   const need = [];
+  let missing = 0;
   for (let cy = cy0 - 1; cy <= cy1 + 1; cy++) for (let cx = cx0 - 1; cx <= cx1 + 1; cx++) {
-    const key = cx + ',' + cy, bmp = chunks.get(key);
-    const vis = cx >= cx0 && cx <= cx1 && cy >= cy0 && cy <= cy1;
-    if (bmp) { if (vis) ctx.drawImage(bmp, (cx * CHUNK - bx) * P - ox, (cy * CHUNK - by) * P - oy, CHUNK * P, CHUNK * P); }
-    else if (!pending.has(key)) {
+    const key = cx + ',' + cy, vis = cx >= cx0 && cx <= cx1 && cy >= cy0 && cy <= cy1;
+    if (chunks.has(key)) continue;
+    if (vis) missing++;
+    if (!pending.has(key)) {
       const dx = (cx + 0.5) * CHUNK - camX, dy = (cy + 0.5) * CHUNK - camY;
       need.push([dx * dx + dy * dy + (vis ? 0 : 1e9), cx, cy, key]);
     }
   }
   need.sort((p, q) => p[0] - q[0]);
   for (const [, cx, cy, key] of need) {
-    if (pending.size >= 3) break;
+    if (pending.size >= 4) break;
     pending.add(key);
     worker.postMessage({ type: 'chunk', cx, cy, key });
   }
+  if (firstFill) { // keep "Drawing map" up until the first screen is complete
+    if (missing) return;
+    firstFill = false; el.loading.hidden = true;
+  }
 
-  // blue trail: the part already run, drawn as pixel blocks in world pixels
-  octx.clearRect(0, 0, ov.width, ov.height);
-  const { x, y, a } = samples, W = ov.width, H = ov.height;
-  const pass = (col, w, h) => {
-    octx.fillStyle = col;
-    for (let k = 0; k < a.length && a[k] <= camD; k++) {
-      const px = Math.round(x[k] - bx), py = Math.round(y[k] - by);
-      if (px < -6 || py < -6 || px > W + 6 || py > H + 6) continue;
-      octx.fillRect(px - (w >> 1), py - (h >> 1), w, h);
+  // redraw the intermediate only when the whole-pixel origin, the run or the chunks change
+  const key = bx + ',' + by + ',' + kRun;
+  if (dirty || key !== midKey) {
+    dirty = false; midKey = key;
+    mctx.imageSmoothingEnabled = false;
+    mctx.fillStyle = '#c25f36';
+    mctx.fillRect(0, 0, mid.width, mid.height);
+    for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) {
+      const bmp = chunks.get(cx + ',' + cy);
+      if (bmp) mctx.drawImage(bmp, (cx * CHUNK - bx) * N, (cy * CHUNK - by) * N, CHUNK * N, CHUNK * N);
     }
-  };
-  pass('#123a78', 7, 4);
-  pass('#2f86e8', 5, 2);
-  pass('#8cc8ff', 2, 1);
-  ctx.drawImage(ov, -ox, -oy, W * P, H * P);
+    // blue trail: the part already run, as blocks of world pixels
+    const pass = (col, w, h) => {
+      mctx.fillStyle = col;
+      for (let k = 0; k < kRun; k++) {
+        const px = Math.round(x[k] - bx), py = Math.round(y[k] - by);
+        if (px < -8 || py < -8 || px > vw + 8 || py > vh + 8) continue;
+        mctx.fillRect((px - (w >> 1)) * N, (py - (h >> 1)) * N, w * N, h * N);
+      }
+    };
+    pass('#123a78', 9, 5);
+    pass('#2f86e8', 7, 3);
+    pass('#8cc8ff', 3, 1);
+  }
 
-  // arrow, always in the middle of the screen
+  // place the intermediate with sub-pixel precision
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'medium';
+  const k = P / N;
+  ctx.drawImage(mid, -(left - bx) * P, -(topY - by) * P, mid.width * k, mid.height * k);
+
+  // arrow, always in the middle of the screen, at its own integer scale
   const A = arrowSprite(heading || 0);
-  ctx.drawImage(A, Math.round(devW / 2 - (A.width / 2) * P), Math.round(devH / 2 - (A.height / 2) * P), A.width * P, A.height * P);
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(A, Math.round(devW / 2 - (A.width / 2) * AS), Math.round(devH / 2 - (A.height / 2) * AS), A.width * AS, A.height * AS);
 }
 
 function pruneChunks() {
-  if (chunks.size <= 90) return;
+  if (chunks.size <= 150) return;
   const list = [...chunks.keys()].map((k) => {
     const [cx, cy] = k.split(',').map(Number);
     return [Math.hypot((cx + 0.5) * CHUNK - camX, (cy + 0.5) * CHUNK - camY), k];
   }).sort((p, q) => q[0] - p[0]);
-  for (let i = 0; i < chunks.size - 70 && i < list.length; i++) { chunks.get(list[i][1]).close(); chunks.delete(list[i][1]); }
+  for (let i = 0; i < chunks.size - 120 && i < list.length; i++) { chunks.get(list[i][1]).close(); chunks.delete(list[i][1]); }
 }
 
 // pixel-art arrow lying on the ground, rotated in 64 steps
