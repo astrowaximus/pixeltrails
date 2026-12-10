@@ -6,7 +6,11 @@ import { Pod, SimPod } from './pod.js';
 // less than the treadmill, lower it if it counts more (e.g. 1.03 = +3 %).
 const CALIBRATION = 1.0;
 
-const VIEW_METRES = Number(new URLSearchParams(location.search).get('view')) || 400; // terrain across the screen (m)
+// Terrain across the screen (m). Near Bell Rock and Courthouse Butte the view zooms out
+// smoothly, up to ZOOM_MAX, so the rocks fit on screen. ?view=<m> fixes the zoom for testing.
+const VIEW_FIXED = Number(new URLSearchParams(location.search).get('view')) || 0;
+const VIEW_METRES = VIEW_FIXED || 400;
+const ZOOM_MAX = 1500;
 const RUN_KEY = 'sedona-run-v1';
 const UNIT_KEY = 'sedona-units';
 const UNITS = { km: { len: 1000, label: 'km' }, mi: { len: 1609.344, label: 'mi' } };
@@ -272,22 +276,25 @@ setInterval(() => {
 }, 200);
 
 // ---------- map view ----------
-// The world is drawn in a worker as 256x256 chunks of "world pixels" (1 m = 4.5 px east-west).
+// The world is drawn in a worker as 256x256 chunks of "world pixels" (1 m = 4.5 px east-west);
+// for far zoom it also makes half-resolution chunks (lod 1) covering 512x512 world px.
 // The zoom P (device px per world px) is fractional, so the view uses "sharp bilinear" scaling:
 // chunks are drawn nearest-neighbour at the integer scale N = ceil(P) into an intermediate canvas,
-// aligned to whole world pixels (no seams), which is then scaled to P with smoothing and placed
-// with sub-pixel precision. Pixels stay crisp, scrolling is smooth and nothing shimmers.
+// aligned to whole pixels (no seams), which is then scaled to P with smoothing and placed with
+// sub-pixel precision. Pixels stay crisp, scrolling is smooth and nothing shimmers.
 const ctx = el.view.getContext('2d', { alpha: false });
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
-const chunks = new Map(); // key -> ImageBitmap
+const chunks = new Map(); // 'lod:cx,cy' -> ImageBitmap
 const pending = new Set();
-let samples = null, P = 1, N = 1, devW = 0, devH = 0, AS = 3, dirty = true, firstFill = true;
-let mid = null, mctx = null, vw = 0, vh = 0, midKey = ''; // intermediate canvas, (vw x vh) world px at scale N
+let samples = null, zoomRaw = null, zoomW = null;
+let viewM = VIEW_METRES, P = 1, lod = 0, devW = 0, devH = 0, AS = 3, dirty = true, firstFill = true;
+let mid = null, mctx = null, midN = 0, midLod = -1, midKey = '';
 
 worker.onmessage = async (ev) => {
   const m = ev.data;
   if (m.type === 'ready') {
-    samples = m.samples;
+    samples = m.samples; zoomRaw = m.zoom;
+    buildZoom();
     dirty = true;
   } else if (m.type === 'chunk') {
     const img = new ImageData(new Uint8ClampedArray(m.buf), CHUNK, CHUNK);
@@ -300,19 +307,41 @@ worker.onmessage = async (ev) => {
 };
 worker.onerror = () => { el.loading.textContent = 'Could not draw the map'; };
 
+// View width wanted at each trail sample, for this screen's shape: enough to show the nearby
+// rock face, 400 m elsewhere; widened ahead of the rocks and smoothed so the zoom eases in and out.
+function buildZoom() {
+  if (!zoomRaw || !devW) return;
+  const { hy } = zoomRaw, n = hy.length, asp = devW / devH;
+  const want = new Float32Array(n);
+  for (let k = 0; k < n; k++) want[k] = hy[k] ? Math.min(ZOOM_MAX, Math.max(VIEW_METRES, (2 * hy[k] * asp * 1.06) / PX)) : VIEW_METRES;
+  const R1 = 120, R2 = 160; // samples are 0.5 m apart: max over +-60 m, then average over +-80 m
+  const mx = new Float32Array(n);
+  for (let k = 0; k < n; k++) { let v = 0; for (let q = Math.max(0, k - R1); q <= Math.min(n - 1, k + R1); q += 4) v = Math.max(v, want[q]); mx[k] = v; }
+  const pre = new Float64Array(n + 1);
+  for (let k = 0; k < n; k++) pre[k + 1] = pre[k] + mx[k];
+  zoomW = new Float32Array(n);
+  for (let k = 0; k < n; k++) { const lo = Math.max(0, k - R2), hi = Math.min(n, k + R2 + 1); zoomW[k] = (pre[hi] - pre[lo]) / (hi - lo); }
+}
+function zoomAt(d) {
+  if (VIEW_FIXED || !zoomW) return VIEW_METRES;
+  const a = samples.a; let lo = 0, hi = a.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (a[m] <= d) lo = m; else hi = m; }
+  return zoomW[lo];
+}
+
+function setZoom(m) {
+  viewM = m;
+  P = devW / (viewM * PX);
+  if (lod === 0 && P < 0.67) lod = 1; else if (lod === 1 && P > 0.73) lod = 0; // hysteresis
+}
 function resize() {
   const dpr = window.devicePixelRatio || 1;
   devW = Math.round(innerWidth * dpr); devH = Math.round(innerHeight * dpr);
   if (el.view.width !== devW || el.view.height !== devH) { el.view.width = devW; el.view.height = devH; }
-  P = Math.max(0.5, devW / (VIEW_METRES * PX));
-  N = Math.max(1, Math.ceil(P - 0.05)); // integer prescale; a P just over an integer rounds down
   AS = Math.max(2, Math.round(dpr * 1.15)); // arrow scale, independent of the zoom
-  vw = Math.ceil(devW / P) + 3; vh = Math.ceil(devH / P) + 3;
-  if (!mid) { mid = document.createElement('canvas'); }
-  mid.width = vw * N; mid.height = vh * N;
-  mctx = mid.getContext('2d', { alpha: false });
-  midKey = '';
-  dirty = true;
+  setZoom(viewM);
+  buildZoom();
+  midKey = ''; dirty = true;
 }
 addEventListener('resize', resize);
 document.addEventListener('fullscreenchange', () => { resize(); requestAnimationFrame(resize); });
@@ -342,9 +371,13 @@ function frame(now) {
   const dt = Math.min(0.1, (now - (lastFrame || now)) / 1000); lastFrame = now;
   if (!samples) return;
   const target = shownDistance();
-  if (camD == null || Math.abs(target - camD) > 60) camD = target;
+  let snap = false;
+  if (camD == null || Math.abs(target - camD) > 60) { camD = target; snap = true; }
   else if (target > camD) camD += (target - camD) * (1 - Math.exp(-dt / 0.3)); // never slide backwards
   const [x, y] = posAt(camD);
+  const zt = zoomAt(camD);
+  if (snap) setZoom(zt);
+  else if (Math.abs(zt - viewM) > 0.5) setZoom(viewM + (zt - viewM) * (1 - Math.exp(-dt / 1.5)));
   // heading on the ground plane (screen y is half the ground scale), smoothed
   const [ax, ay] = posAt(camD - 3), [bx, by] = posAt(Math.min(camD + 5, total));
   if (Math.hypot(bx - ax, by - ay) > 2) {
@@ -355,18 +388,28 @@ function frame(now) {
       heading += dh * (1 - Math.exp(-dt / 0.35));
     }
   }
-  if (dirty || firstFill || Math.abs(x - camX) > 0.005 || Math.abs(y - camY) > 0.005 || drawnD !== camD) {
+  if (dirty || firstFill || Math.abs(x - camX) > 0.005 || Math.abs(y - camY) > 0.005 || drawnD !== camD || drawnM !== viewM) {
     camX = x; camY = y;
     draw();
   }
 }
 requestAnimationFrame(frame);
 
-let drawnD = -1;
+let drawnD = -1, drawnM = -1;
 function draw() {
-  drawnD = camD;
-  const left = camX - devW / (2 * P), topY = camY - devH / (2 * P);
-  const bx = Math.floor(left), by = Math.floor(topY);
+  drawnD = camD; drawnM = viewM;
+  const L = lod, S = 1 << L, PL = P * S, N = Math.max(1, Math.ceil(PL - 0.05));
+  const leftL = (camX - devW / (2 * P)) / S, topL = (camY - devH / (2 * P)) / S;
+  const bx = Math.floor(leftL), by = Math.floor(topL);
+  const vw = Math.ceil(devW / PL) + 3, vh = Math.ceil(devH / PL) + 3;
+  // intermediate canvas, with slack so a zoom in progress does not reallocate every frame
+  if (!mid || midN !== N || midLod !== L || mid.width < vw * N || mid.height < vh * N || mid.width > vw * N * 1.6) {
+    if (!mid) mid = document.createElement('canvas');
+    mid.width = Math.ceil(vw * 1.2) * N; mid.height = Math.ceil(vh * 1.2) * N;
+    mctx = mid.getContext('2d', { alpha: false });
+    midN = N; midLod = L; midKey = '';
+  }
+  const mw = mid.width / N, mh = mid.height / N;
   const { x, y, a } = samples;
   let kRun = 0; // samples already run
   { let lo = 0, hi = a.length; while (lo < hi) { const m = (lo + hi) >> 1; if (a[m] <= camD) lo = m + 1; else hi = m; } kRun = lo; }
@@ -377,11 +420,11 @@ function draw() {
   const need = [];
   let missing = 0;
   for (let cy = cy0 - 1; cy <= cy1 + 1; cy++) for (let cx = cx0 - 1; cx <= cx1 + 1; cx++) {
-    const key = cx + ',' + cy, vis = cx >= cx0 && cx <= cx1 && cy >= cy0 && cy <= cy1;
+    const key = L + ':' + cx + ',' + cy, vis = cx >= cx0 && cx <= cx1 && cy >= cy0 && cy <= cy1;
     if (chunks.has(key)) continue;
     if (vis) missing++;
     if (!pending.has(key)) {
-      const dx = (cx + 0.5) * CHUNK - camX, dy = (cy + 0.5) * CHUNK - camY;
+      const dx = ((cx + 0.5) * CHUNK - bx - vw / 2), dy = ((cy + 0.5) * CHUNK - by - vh / 2);
       need.push([dx * dx + dy * dy + (vis ? 0 : 1e9), cx, cy, key]);
     }
   }
@@ -389,43 +432,59 @@ function draw() {
   for (const [, cx, cy, key] of need) {
     if (pending.size >= 4) break;
     pending.add(key);
-    worker.postMessage({ type: 'chunk', cx, cy, key });
+    worker.postMessage({ type: 'chunk', cx, cy, lod: L, key });
   }
   if (firstFill) { // keep "Drawing map" up until the first screen is complete
     if (missing) return;
     firstFill = false; el.loading.hidden = true;
   }
 
-  // redraw the intermediate only when the whole-pixel origin, the run or the chunks change
-  const key = bx + ',' + by + ',' + kRun;
+  // blue trail size in this level's pixels, about the same on screen at any zoom
+  const tw = (dev) => Math.max(1, Math.round(dev / PL));
+  const T1 = [tw(Math.max(8, 9 * P)), tw(Math.max(5, 5 * P))], T2 = [tw(Math.max(6, 7 * P)), tw(Math.max(3, 3 * P))], T3 = [tw(Math.max(2.5, 3 * P)), tw(Math.max(1.2, 1.2 * P))];
+
+  // redraw the intermediate only when the whole-pixel origin, the run, the zoom level or the chunks change
+  const key = [L, N, bx, by, kRun, mw, mh, T1, T2, T3].join();
   if (dirty || key !== midKey) {
     dirty = false; midKey = key;
     mctx.imageSmoothingEnabled = false;
     mctx.fillStyle = '#c25f36';
     mctx.fillRect(0, 0, mid.width, mid.height);
-    for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) {
-      const bmp = chunks.get(cx + ',' + cy);
-      if (bmp) mctx.drawImage(bmp, (cx * CHUNK - bx) * N, (cy * CHUNK - by) * N, CHUNK * N, CHUNK * N);
+    const ex1 = Math.floor((bx + mw) / CHUNK), ey1 = Math.floor((by + mh) / CHUNK);
+    for (let cy = cy0; cy <= ey1; cy++) for (let cx = cx0; cx <= ex1; cx++) {
+      const X = (cx * CHUNK - bx) * N, Y = (cy * CHUNK - by) * N, Z = CHUNK * N;
+      const bmp = chunks.get(L + ':' + cx + ',' + cy);
+      if (bmp) { mctx.drawImage(bmp, X, Y, Z, Z); continue; }
+      // not rendered yet: borrow the other level so there is no hole
+      if (L === 1) {
+        for (let q = 0; q < 4; q++) {
+          const c0 = chunks.get('0:' + (cx * 2 + (q & 1)) + ',' + (cy * 2 + (q >> 1)));
+          if (c0) mctx.drawImage(c0, X + (q & 1) * Z / 2, Y + (q >> 1) * Z / 2, Z / 2, Z / 2);
+        }
+      } else {
+        const c1 = chunks.get('1:' + (cx >> 1) + ',' + (cy >> 1));
+        if (c1) mctx.drawImage(c1, (cx & 1) * CHUNK / 2, (cy & 1) * CHUNK / 2, CHUNK / 2, CHUNK / 2, X, Y, Z, Z);
+      }
     }
-    // blue trail: the part already run, as blocks of world pixels
-    const pass = (col, w, h) => {
+    // blue trail: the part already run, as blocks of pixels
+    const pass = (col, [w, h]) => {
       mctx.fillStyle = col;
       for (let k = 0; k < kRun; k++) {
-        const px = Math.round(x[k] - bx), py = Math.round(y[k] - by);
-        if (px < -8 || py < -8 || px > vw + 8 || py > vh + 8) continue;
+        const px = Math.round(x[k] / S - bx), py = Math.round(y[k] / S - by);
+        if (px < -8 || py < -8 || px > mw + 8 || py > mh + 8) continue;
         mctx.fillRect((px - (w >> 1)) * N, (py - (h >> 1)) * N, w * N, h * N);
       }
     };
-    pass('#123a78', 9, 5);
-    pass('#2f86e8', 7, 3);
-    pass('#8cc8ff', 3, 1);
+    pass('#123a78', T1);
+    pass('#2f86e8', T2);
+    pass('#8cc8ff', T3);
   }
 
   // place the intermediate with sub-pixel precision
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'medium';
-  const k = P / N;
-  ctx.drawImage(mid, -(left - bx) * P, -(topY - by) * P, mid.width * k, mid.height * k);
+  const k = PL / N;
+  ctx.drawImage(mid, -(leftL - bx) * PL, -(topL - by) * PL, mid.width * k, mid.height * k);
 
   // arrow, always in the middle of the screen, at its own integer scale
   const A = arrowSprite(heading || 0);
@@ -433,13 +492,19 @@ function draw() {
   ctx.drawImage(A, Math.round(devW / 2 - (A.width / 2) * AS), Math.round(devH / 2 - (A.height / 2) * AS), A.width * AS, A.height * AS);
 }
 
+// Keep up to 200 chunks of the level in use and 30 of the other, dropping those farthest away.
 function pruneChunks() {
-  if (chunks.size <= 150) return;
-  const list = [...chunks.keys()].map((k) => {
-    const [cx, cy] = k.split(',').map(Number);
-    return [Math.hypot((cx + 0.5) * CHUNK - camX, (cy + 0.5) * CHUNK - camY), k];
-  }).sort((p, q) => q[0] - p[0]);
-  for (let i = 0; i < chunks.size - 120 && i < list.length; i++) { chunks.get(list[i][1]).close(); chunks.delete(list[i][1]); }
+  for (const L of [0, 1]) {
+    const keys = [...chunks.keys()].filter((k) => k[0] === String(L));
+    const max = L === lod ? 200 : 30, keep = L === lod ? 170 : 30;
+    if (keys.length <= max) continue;
+    const size = CHUNK << L;
+    const list = keys.map((k) => {
+      const [cx, cy] = k.slice(2).split(',').map(Number);
+      return [Math.hypot((cx + 0.5) * size - camX, (cy + 0.5) * size - camY), k];
+    }).sort((p, q) => q[0] - p[0]);
+    for (let i = 0; i < keys.length - keep; i++) { chunks.get(list[i][1]).close(); chunks.delete(list[i][1]); }
+  }
 }
 
 // pixel-art arrow lying on the ground, rotated in 64 steps
@@ -569,7 +634,7 @@ el.stop.addEventListener('click', stopRun);
 el.restart.addEventListener('click', restart);
 el.share.addEventListener('click', share);
 el.unit.addEventListener('click', toggleUnit);
-window.__app = { get run() { return run; }, get P() { return P; }, get chunks() { return chunks.size; } };
+window.__app = { get run() { return run; }, get P() { return P; }, get chunks() { return chunks.size; }, get viewM() { return viewM; }, get lod() { return lod; } };
 
 fetch('data/trail.json').then((r) => r.json()).then((d) => {
   data = d;

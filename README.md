@@ -2,9 +2,10 @@
 
 A treadmill companion that replays the **Courthouse Butte and Bell Rock Loop** in Sedona, Arizona
 as you run. Your Zwift RunPod (or any Bluetooth Running Speed and Cadence footpod) moves an arrow
-across an isometric pixel-art landscape, and the part you have run turns blue. The view is close
-up (about 150 m across): the arrow stays in the middle and the scenery scrolls under it, always
-with north up.
+across an isometric pixel-art landscape, and the part you have run turns blue. The view shows about
+400 m across, and zooms out smoothly (up to 1.5 km) while the trail passes Bell Rock and Courthouse
+Butte so they fit on screen. The arrow stays in the middle and the scenery scrolls under it,
+always with north up.
 
 Plain HTML, CSS, JS and canvas. No framework, no build step, no backend. Works in Chrome on Android
 (Web Bluetooth needs HTTPS, which GitHub Pages provides).
@@ -84,7 +85,8 @@ If the footpod reads long or short against your treadmill, change `CALIBRATION` 
 ## Testing without running
 
 Add `?sim=1` to fake the pod at a steady 10 km/h, e.g. `https://astrowaximus.github.io/sedona/?sim=1`.
-`?sim=10` runs 10 times faster. With a simulated pod, play works without connecting first.
+`?sim=10` runs 10 times faster. `?view=600` fixes the zoom (metres across) instead of zooming
+automatically. With a simulated pod, play works without connecting first.
 
 To run locally: `python3 -m http.server` in this folder, then open `http://localhost:8000/?sim=1`
 (Web Bluetooth also works on `localhost`).

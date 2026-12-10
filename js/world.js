@@ -713,3 +713,41 @@ export function renderChunk(W, SP, cx, cy, CW, CH, out) {
   }
   return out;
 }
+
+// ---------- auto-zoom profile ----------
+// For every trail sample: how far (in world px, from the arrow) the nearby landmark reaches,
+// horizontally (hx) and vertically (hy), counting rock tiles within reach metres of the trail
+// point, from cliff top down to cliff base. 0 where no landmark is near. The app turns this into
+// a view width for its screen shape.
+export function zoomProfile(W, reach = 420) {
+  const pts = [];
+  for (let j = 0; j < W.TJ; j++) for (let i = 0; i < W.TI; i++) {
+    const t = j * W.TI + i, f = W.tFeat[t], m = W.tMat[t];
+    if (!(f === 1 || f === 2) || !(m === 6 || m === 7)) continue;
+    const gx = i + W.i0 + 0.5, gy = j + W.j0 + 0.5, c = j * W.NI + i;
+    const h = Number.isNaN(W.tFlat[t]) ? W.HG[c] : W.tFlat[t];
+    if (h - W.tBase[t] < 4) continue; // low slickrock edges are not what we want to show
+    const yBase = (gx + gy) * 8 - W.tBase[t] * K;
+    // the base and the lower 120 m of a face are enough to recognise it
+    pts.push((gx - gy) * HALF, -(gx + gy) * HALF, (gx - gy) * 16, Math.max((gx + gy) * 8 - h * K, yBase - 120 * K), yBase);
+  }
+  const s = W.samples, n = s.a.length, STEP = 10;
+  const hx = new Float32Array(n), hy = new Float32Array(n);
+  const r2 = reach * reach;
+  for (let k = 0; k < n; k += STEP) {
+    const sx = s.x[k], sy = s.y[k];
+    // ground position of the sample from its screen x and the flat part of y is not stored,
+    // so measure reach on screen: east-west px / PX, north-south px / (PX / 2)
+    let ax = 0, ay = 0, cnt = 0;
+    for (let p = 0; p < pts.length; p += 5) {
+      const dxm = (pts[p + 2] - sx) / PX, dym = (pts[p + 4] - sy) / (PX / 2);
+      if (dxm * dxm + dym * dym > r2) continue;
+      cnt++;
+      ax = Math.max(ax, Math.abs(pts[p + 2] - sx));
+      if (Math.abs(dxm) < 220) ay = Math.max(ay, Math.abs(pts[p + 3] - sy), Math.abs(pts[p + 4] - sy));
+    }
+    if (cnt < 40) ax = ay = 0;
+    for (let q = k; q < Math.min(n, k + STEP); q++) { hx[q] = ax; hy[q] = ay; }
+  }
+  return { hx, hy };
+}
