@@ -33,22 +33,25 @@ Map data © OpenStreetMap contributors, available under the
 ## Using it
 
 Hold the phone in landscape (portrait shows a "rotate your phone" message). Distance is at the
-top, pace and time at the bottom. Buttons on the left: Connect, Start, Stop. On the right:
-Restart, Share, km/mi.
+top, pace and time at the bottom.
 
 1. Open the page in Chrome on Android, with Bluetooth on.
-2. **Connect** pairs the pod (first time: pick it in the chooser) and shows its status.
-3. **Start** starts or resumes. It stays disabled until the pod is connected.
-4. **Stop** pauses. Movement while paused is ignored.
-5. **Restart** resets the run after a second confirming tap.
-6. **Share** makes a PNG of the whole loop with distance, time and average pace (Android share
-   sheet, or a download where sharing files is not supported).
-7. **km / mi** switches units for the screen and the shared image. The choice is remembered.
-   Metric is the default.
+2. **Connect** (top left) pairs the pod (first time: pick it in the chooser). Its dot shows the
+   status: green when connected, red when the connection was lost.
+3. **Play/pause** (bottom left) starts the run, pauses it and resumes it. It stays disabled until
+   the pod is connected. Movement while paused is ignored.
+4. **Stop** (square, bottom left) ends the run after a second confirming tap. A stopped run cannot
+   be resumed; pace becomes average pace.
+5. Once the run is stopped or the loop is finished, **Share** and **Restart** appear on the right.
+   Share makes a PNG of the whole loop with the part you ran in blue, your time and average pace
+   (Android share sheet, or a download where sharing files is not supported). Restart resets the
+   run after a second confirming tap.
+6. **km / mi** (bottom right) switches units for the screen and the shared image. The choice is
+   remembered. Metric is the default.
 
-At the full distance the run finishes and the stats freeze (pace becomes average pace). The screen
-stays awake while you run, the run is saved locally so an accidental reload does not lose it, and if
-the pod disconnects the run pauses and Connect shows Reconnect. There is no audio.
+At the full distance the run finishes and the stats freeze. The screen stays awake while you run,
+the run is saved locally so an accidental reload does not lose it, and if the pod disconnects the
+run pauses (Connect shows Reconnect). There is no audio.
 
 ## Pod
 
@@ -62,7 +65,7 @@ If the app reads long or short against your treadmill, change `CALIBRATION` at t
 ## Testing without running
 
 Add `?sim=1` to fake the pod at a steady 10 km/h, e.g. `https://astrowaximus.github.io/sedona/?sim=1`.
-`?sim=10` runs 10 times faster. With a simulated pod, Start works without connecting first.
+`?sim=10` runs 10 times faster. With a simulated pod, play works without connecting first.
 
 To run locally: `python3 -m http.server` in this folder, then open `http://localhost:8000/?sim=1`
 (Web Bluetooth also works on `localhost`).

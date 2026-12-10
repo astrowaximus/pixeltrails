@@ -27,16 +27,25 @@
     </div>
   </div>
 
-  <nav id="left" class="side">
-    <button id="connect"><span class="dot"></span><span id="connLabel">Connect</span></button>
-    <button id="start">Start</button>
-    <button id="stop">Stop</button>
-  </nav>
-  <nav id="right" class="side">
-    <button id="restart">Restart</button>
+  <button id="connect" class="chip"><span class="dot"></span><span id="connLabel">Connect</span></button>
+
+  <div id="controls">
+    <button id="play" class="icon" aria-label="Start">
+      <svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4.5v15l12-7.5z"/></svg>
+      <svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4.5h4.2v15H6zM13.8 4.5H18v15h-4.2z"/></svg>
+    </button>
+    <button id="stop" class="icon" aria-label="Stop">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6h12v12H6z"/></svg>
+    </button>
+    <span id="stopHint" hidden>Tap again to stop</span>
+  </div>
+
+  <nav id="after" hidden>
     <button id="share">Share</button>
-    <button id="unit" aria-label="Switch units">km</button>
+    <button id="restart">Restart</button>
   </nav>
+
+  <button id="unit" class="chip" aria-label="Switch units">km</button>
 
   <div id="osm">© OpenStreetMap contributors</div>
 </main>

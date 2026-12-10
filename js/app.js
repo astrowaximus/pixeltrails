@@ -18,15 +18,15 @@ const $ = (id) => document.getElementById(id);
 const el = {
   view: $('view'), loading: $('loading'), top: $('top'), distLabel: $('distLabel'),
   dist: $('dist'), total: $('total'), du: $('du'), pace: $('pace'), paceLabel: $('paceLabel'), pu: $('pu'), time: $('time'),
-  connect: $('connect'), connLabel: $('connLabel'), start: $('start'), stop: $('stop'),
-  restart: $('restart'), share: $('share'), unit: $('unit'),
+  connect: $('connect'), connLabel: $('connLabel'), play: $('play'), stop: $('stop'), stopHint: $('stopHint'),
+  after: $('after'), restart: $('restart'), share: $('share'), unit: $('unit'),
 };
 
 let data = null, total = 0;
 let unit = localStorage.getItem(UNIT_KEY) === 'mi' ? 'mi' : 'km';
 
 // ---------- run state (persisted) ----------
-// state: idle | running | paused | finished. dist in metres, activeMs = running time.
+// state: idle | running | paused | stopped | finished (stopped and finished are final until Restart). dist in metres, activeMs = running time.
 let run = loadRun();
 let segStart = null; // Date.now() when the current running segment began
 function loadRun() {
@@ -99,8 +99,10 @@ async function connect() {
     return flash(el.connLabel, e && e.name === 'NotFoundError' ? 'No pod' : 'Try again');
   }
 }
+const ended = () => run.state === 'stopped' || run.state === 'finished';
+function playPause() { if (run.state === 'running') pause(); else start(); }
 async function start() {
-  if (run.state === 'running' || run.state === 'finished') return;
+  if (run.state === 'running' || ended()) return;
   if (!pod.connected) {
     if (!SIM) return;
     await connect();
@@ -116,6 +118,20 @@ function pause() {
   run.activeMs = elapsed(); segStart = null; run.state = 'paused';
   saveRun(); updateButtons(); updateStats();
 }
+// Stop ends the run (it cannot be resumed), so it needs a second tap within 3 s.
+let stopTimer = null;
+function stopRun() {
+  if (run.state !== 'running' && run.state !== 'paused') return;
+  if (!stopTimer) {
+    el.stop.classList.add('armed'); el.stopHint.hidden = false;
+    stopTimer = setTimeout(disarmStop, 3000);
+    return;
+  }
+  disarmStop();
+  run.activeMs = elapsed(); segStart = null; run.state = 'stopped'; run.finishedAt = Date.now();
+  saveRun(); updateButtons(); updateStats();
+}
+function disarmStop() { clearTimeout(stopTimer); stopTimer = null; el.stop.classList.remove('armed'); el.stopHint.hidden = true; }
 function finish() {
   const over = run.dist - total, now = Date.now();
   const tEnd = now - (speed > 0.3 ? (over / speed) * 1000 : 0);
@@ -183,9 +199,9 @@ function updateStats() {
   el.pu.textContent = '/' + u.label;
   el.unit.textContent = u.label;
   el.time.textContent = fmtClock(elapsed() / 1000);
-  const done = run.state === 'finished';
-  el.top.classList.toggle('done', done);
-  el.distLabel.textContent = done ? 'Finished' : 'Distance';
+  const done = ended();
+  el.top.classList.toggle('done', run.state === 'finished');
+  el.distLabel.textContent = run.state === 'finished' ? 'Finished' : run.state === 'stopped' ? 'Stopped' : 'Distance';
   if (done) { el.paceLabel.textContent = 'Avg pace'; el.pace.textContent = fmtPace(avgPace()); }
   else {
     el.paceLabel.textContent = 'Pace';
@@ -194,14 +210,18 @@ function updateStats() {
   }
 }
 function updateButtons() {
-  el.connect.className = conn;
+  el.connect.className = 'chip ' + conn;
   if (!el.connLabel.dataset.label) {
-    el.connLabel.textContent = { idle: 'Connect', connecting: 'Connecting…', connected: 'Connected', lost: 'Reconnect' }[conn];
+    el.connLabel.textContent = { idle: 'Connect', connecting: 'Pairing…', connected: 'Pod', lost: 'Reconnect' }[conn];
   }
-  el.start.classList.toggle('on', run.state === 'running');
-  el.start.textContent = run.state === 'paused' ? 'Resume' : 'Start';
-  el.start.disabled = run.state === 'finished' || (!pod.connected && !SIM);
-  el.stop.disabled = run.state !== 'running';
+  const running = run.state === 'running';
+  el.play.classList.toggle('running', running);
+  el.play.setAttribute('aria-label', running ? 'Pause' : run.state === 'paused' ? 'Resume' : 'Start');
+  el.play.disabled = ended() || (!running && !pod.connected && !SIM);
+  el.stop.disabled = run.state !== 'running' && run.state !== 'paused';
+  if (el.stop.disabled) disarmStop();
+  el.after.hidden = !ended();
+  if (!ended()) resetConfirm();
 }
 
 let lastSave = 0;
@@ -425,7 +445,7 @@ function shareImage() {
   const sctx = src.getContext('2d');
   sctx.putImageData(new ImageData(scene.pixels, W, H), 0, 0);
   const buf = new Uint8ClampedArray(W * H * 4);
-  drawOverlay(scene, buf, run.dist, run.state !== 'finished');
+  drawOverlay(scene, buf, run.dist, !ended());
   const tmp = document.createElement('canvas'); tmp.width = W; tmp.height = H;
   tmp.getContext('2d').putImageData(new ImageData(buf, W, H), 0, 0);
   sctx.drawImage(tmp, 0, 0);
@@ -443,14 +463,14 @@ function shareImage() {
   g.textBaseline = 'alphabetic'; g.textAlign = 'left';
   g.font = font(800, 44); shadowText(data.name, 48, mapH + 80, '#fff4e0');
   const date = new Date(run.finishedAt || Date.now()).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-  g.font = font(600, 30); g.fillStyle = '#d9a77a'; g.fillText(`Sedona, Arizona · ${date}${run.state === 'finished' ? '' : ' · in progress'}`, 48, mapH + 124);
+  const ran = run.state === 'finished' ? `${fmtDist(total)} ${u.label}` : `${fmtDist(run.dist)} of ${fmtDist(total)} ${u.label}`;
+  g.font = font(600, 30); g.fillStyle = '#d9a77a'; g.fillText(`Sedona, Arizona · ${date} · ${ran}`, 48, mapH + 124);
   const cols = [
-    ['Distance', `${fmtDist(run.dist)} ${u.label}`],
     ['Time', fmtClock(elapsed() / 1000)],
     ['Avg pace', `${fmtPace(avgPace())} /${u.label}`],
   ];
   cols.forEach(([label, value], i) => {
-    const x = 48 + i * 336;
+    const x = 48 + i * 480;
     g.font = font(700, 28); g.fillStyle = '#d9a77a'; g.fillText(label.toUpperCase(), x, mapH + 220);
     g.font = font(800, 62); shadowText(value, x, mapH + 292, '#fff4e0');
   });
@@ -460,8 +480,8 @@ function shareImage() {
 
 // ---------- boot ----------
 el.connect.addEventListener('click', connect);
-el.start.addEventListener('click', start);
-el.stop.addEventListener('click', pause);
+el.play.addEventListener('click', playPause);
+el.stop.addEventListener('click', stopRun);
 el.restart.addEventListener('click', restart);
 el.share.addEventListener('click', share);
 el.unit.addEventListener('click', toggleUnit);
