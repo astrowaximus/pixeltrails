@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2b1b14">
+<title>Sedona Loop</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<main id="app">
+  <div id="map">
+    <canvas id="scenery"></canvas>
+    <canvas id="overlay"></canvas>
+    <div id="loading">Drawing map…</div>
+    <div id="osm">© OpenStreetMap contributors</div>
+  </div>
+  <section id="stats">
+    <button id="unit" class="small" aria-label="Switch units">km</button>
+    <div class="stat wide">
+      <div class="label">Distance</div>
+      <div class="value"><span id="dist">0.00</span><span class="of"> / <span id="total">0.00</span> <span id="du">km</span></span></div>
+    </div>
+    <div class="stat">
+      <div class="label" id="paceLabel">Pace</div>
+      <div class="value"><span id="pace">--:--</span><span class="of" id="pu">/km</span></div>
+    </div>
+    <div class="stat">
+      <div class="label">Time</div>
+      <div class="value" id="time">0:00</div>
+    </div>
+  </section>
+  <nav id="controls">
+    <button id="start">Start</button>
+    <button id="stop">Stop</button>
+    <button id="restart">Restart</button>
+    <button id="share">Share</button>
+  </nav>
+</main>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

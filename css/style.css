@@ -1,0 +1,32 @@
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: #1c120d; color: #fff4e0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-tap-highlight-color: transparent; }
+#app { display: flex; flex-direction: column; height: 100dvh; max-width: 720px; margin: 0 auto;
+  padding-bottom: env(safe-area-inset-bottom); user-select: none; }
+
+#map { position: relative; flex: 0 0 auto; width: 100%; height: min(92vw, calc(100dvh - 330px), 660px);
+  background: #b4552d; overflow: hidden; border-bottom: 4px solid #6e3218; }
+#map canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; }
+#loading { position: absolute; inset: 0; display: grid; place-items: center; font-weight: 700; color: #fff4e0; text-shadow: 2px 2px 0 #000; }
+#loading[hidden] { display: none; }
+#osm { position: absolute; right: 4px; bottom: 2px; font-size: 9px; color: #fff4e0; opacity: .85; text-shadow: 1px 1px 0 #000; }
+
+#stats { position: relative; flex: 1 1 auto; display: grid; grid-template-columns: 1fr 1fr; align-content: center;
+  gap: 2vh 12px; padding: 10px 16px; background: #2b1b14; font-variant-numeric: tabular-nums; }
+.stat.wide { grid-column: 1 / -1; }
+.label { font-size: 13px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: #d9a77a; }
+.value { font-weight: 800; line-height: 1.05; font-size: clamp(30px, 13vw, 72px); text-shadow: 3px 3px 0 #000; white-space: nowrap; }
+.stat.wide .value { font-size: clamp(36px, 17vw, 96px); }
+.of { font-size: .42em; font-weight: 700; color: #f0cfa8; margin-left: .15em; }
+
+button { font: inherit; font-weight: 800; color: #fff4e0; text-shadow: 2px 2px 0 #4a1f0e; background: #b9673a;
+  border: 3px solid; border-color: #e7a774 #6e3218 #6e3218 #e7a774; border-radius: 0; touch-action: manipulation; }
+button:active, button.active { background: #9a4f2a; border-color: #6e3218 #e7a774 #e7a774 #6e3218; }
+button:disabled { opacity: .45; }
+button.warn { background: #c43a2a; }
+button.small { position: absolute; top: 8px; right: 10px; padding: 4px 10px; font-size: 14px; }
+
+#start { position: relative; }
+#start.connected::after { content: ""; position: absolute; top: 5px; right: 5px; width: 7px; height: 7px; background: #7fe07f; box-shadow: 1px 1px 0 #000; }
+#controls { flex: 0 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; padding: 8px; background: #1c120d; }
+#controls button { height: 64px; font-size: 18px; }
