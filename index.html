@@ -3,40 +3,51 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#2b1b14">
+<meta name="theme-color" content="#1c120d">
 <title>Sedona Loop</title>
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
 <main id="app">
-  <div id="map">
-    <canvas id="scenery"></canvas>
-    <canvas id="overlay"></canvas>
-    <div id="loading">Drawing map…</div>
-    <div id="osm">© OpenStreetMap contributors</div>
+  <canvas id="view"></canvas>
+  <div id="loading">Drawing map…</div>
+
+  <div id="top" class="pill">
+    <div class="label" id="distLabel">Distance</div>
+    <div class="value big"><span id="dist">0.00</span><span class="of"> / <span id="total">0.00</span> <span id="du">km</span></span></div>
   </div>
-  <section id="stats">
-    <button id="unit" class="small" aria-label="Switch units">km</button>
-    <div class="stat wide">
-      <div class="label">Distance</div>
-      <div class="value"><span id="dist">0.00</span><span class="of"> / <span id="total">0.00</span> <span id="du">km</span></span></div>
-    </div>
-    <div class="stat">
+  <div id="bottom">
+    <div class="pill">
       <div class="label" id="paceLabel">Pace</div>
       <div class="value"><span id="pace">--:--</span><span class="of" id="pu">/km</span></div>
     </div>
-    <div class="stat">
+    <div class="pill">
       <div class="label">Time</div>
       <div class="value" id="time">0:00</div>
     </div>
-  </section>
-  <nav id="controls">
+  </div>
+
+  <nav id="left" class="side">
+    <button id="connect"><span class="dot"></span><span id="connLabel">Connect</span></button>
     <button id="start">Start</button>
     <button id="stop">Stop</button>
+  </nav>
+  <nav id="right" class="side">
     <button id="restart">Restart</button>
     <button id="share">Share</button>
+    <button id="unit" aria-label="Switch units">km</button>
   </nav>
+
+  <div id="osm">© OpenStreetMap contributors</div>
 </main>
+<div id="rotate">
+  <svg viewBox="0 0 64 64" width="96" height="96" aria-hidden="true">
+    <rect x="20" y="6" width="24" height="44" rx="4" fill="none" stroke="#fff4e0" stroke-width="4"/>
+    <path d="M10 46 a24 24 0 0 0 30 14" fill="none" stroke="#e8a46a" stroke-width="4"/>
+    <path d="M40 60 l-8 -1 l5 -7" fill="none" stroke="#e8a46a" stroke-width="4" stroke-linejoin="round"/>
+  </svg>
+  <p>Rotate your phone</p>
+</div>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>

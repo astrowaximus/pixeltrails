@@ -48,7 +48,8 @@ export class Pod {
 }
 
 // Fake pod: sends RSC packets (with total distance) twice a second.
-// ?sim=1 runs at about 5:20 /km; add &x=20 to speed everything up 20 times.
+// ?sim=1 runs at 10 km/h, ?sim=10 at 10 times that.
+export const SIM_SPEED = 10 / 3.6;
 export class SimPod {
   constructor(onData, onState, factor = 1) {
     this.onData = onData;
@@ -67,7 +68,7 @@ export class SimPod {
     let last = performance.now();
     this.timer = setInterval(() => {
       const now = performance.now(), dt = (now - last) / 1000; last = now;
-      const speed = (3.1 + 0.25 * Math.sin(now / 9000)) * this.factor;
+      const speed = SIM_SPEED * this.factor;
       this.total += speed * dt;
       const buf = new DataView(new ArrayBuffer(10));
       buf.setUint8(0, 0b111);

@@ -1,24 +1,28 @@
-import { buildScene, drawOverlay, routeLength } from './map.js';
+import { buildScene, drawOverlay, routeLength } from './overview.js';
+import { CHUNK, PX } from './world.js';
 import { Pod, SimPod } from './pod.js';
 
 // Multiplies the pod's speed and distance. Raise it if the app counts less than the
 // treadmill, lower it if it counts more (e.g. 1.03 = +3 %).
 const CALIBRATION = 1.0;
 
+const VIEW_METRES = 150;          // terrain across the screen
 const RUN_KEY = 'sedona-run-v1';
 const UNIT_KEY = 'sedona-units';
 const UNITS = { km: { len: 1000, label: 'km' }, mi: { len: 1609.344, label: 'mi' } };
 const params = new URLSearchParams(location.search);
 const SIM = params.has('sim') && params.get('sim') !== '0';
+const SIM_FACTOR = Math.max(1, Number(params.get('sim')) || 1);
 
 const $ = (id) => document.getElementById(id);
 const el = {
-  map: $('map'), scenery: $('scenery'), overlay: $('overlay'), loading: $('loading'),
+  view: $('view'), loading: $('loading'), top: $('top'), distLabel: $('distLabel'),
   dist: $('dist'), total: $('total'), du: $('du'), pace: $('pace'), paceLabel: $('paceLabel'), pu: $('pu'), time: $('time'),
-  start: $('start'), stop: $('stop'), restart: $('restart'), share: $('share'), unit: $('unit'),
+  connect: $('connect'), connLabel: $('connLabel'), start: $('start'), stop: $('stop'),
+  restart: $('restart'), share: $('share'), unit: $('unit'),
 };
 
-let data = null, total = 0, scene = null, overlayBuf = null, overlayImg = null;
+let data = null, total = 0;
 let unit = localStorage.getItem(UNIT_KEY) === 'mi' ? 'mi' : 'km';
 
 // ---------- run state (persisted) ----------
@@ -42,15 +46,17 @@ function saveRun() {
 
 // ---------- pod ----------
 let lastTotal = null, lastPktTime = 0, speed = 0, speedEma = 0;
+let conn = 'idle'; // idle | connecting | connected | lost
 const PodClass = SIM ? SimPod : Pod;
-const pod = new PodClass(onPacket, onPodState, Number(params.get('x')) || 1);
+const pod = new PodClass(onPacket, onPodState, SIM_FACTOR);
 window.__pod = pod;
 
 function onPodState(s) {
-  el.start.classList.toggle('connected', s === 'connected');
+  if (s === 'connected') conn = 'connected';
   if (s === 'disconnected') {
+    conn = 'lost';
     lastTotal = null; lastPktTime = 0; speedEma = 0;
-    if (run.state === 'running') pause(); // keep the run, Start reconnects and resumes
+    if (run.state === 'running') pause(); // keep the run; Connect, then Start resumes
   }
   updateButtons();
 }
@@ -81,17 +87,26 @@ function addDistance(d) {
 }
 
 // ---------- actions ----------
-let busy = false;
-async function start() {
-  if (busy || run.state === 'running' || run.state === 'finished') return;
+async function connect() {
+  if (conn === 'connecting' || pod.connected) return;
   requestWakeLock();
-  if (!pod.connected) {
-    if (!PodClass.available()) return flash(el.start, 'No Bluetooth');
-    busy = true; el.start.textContent = 'Connecting…';
-    try { await pod.connect(); }
-    catch (e) { busy = false; el.start.textContent = 'Start'; return flash(el.start, e && e.name === 'NotFoundError' ? 'No pod' : 'Try again'); }
-    busy = false; el.start.textContent = 'Start';
+  if (!PodClass.available()) return flash(el.connLabel, 'No Bluetooth');
+  const before = conn;
+  conn = 'connecting'; updateButtons();
+  try { await pod.connect(); }
+  catch (e) {
+    conn = before; updateButtons();
+    return flash(el.connLabel, e && e.name === 'NotFoundError' ? 'No pod' : 'Try again');
   }
+}
+async function start() {
+  if (run.state === 'running' || run.state === 'finished') return;
+  if (!pod.connected) {
+    if (!SIM) return;
+    await connect();
+    if (!pod.connected) return;
+  }
+  requestWakeLock();
   run.state = 'running';
   segStart = Date.now();
   saveRun(); updateButtons(); updateStats();
@@ -106,7 +121,7 @@ function finish() {
   const tEnd = now - (speed > 0.3 ? (over / speed) * 1000 : 0);
   run.activeMs += Math.max(0, tEnd - (segStart || now));
   segStart = null; run.dist = total; run.state = 'finished'; run.finishedAt = now;
-  saveRun(); updateButtons(); updateStats(); redrawOverlay(true);
+  saveRun(); updateButtons(); updateStats();
 }
 let confirmTimer = null;
 function restart() {
@@ -117,12 +132,12 @@ function restart() {
   }
   resetConfirm();
   run = { state: 'idle', dist: 0, activeMs: 0 }; segStart = null;
-  saveRun(); updateButtons(); updateStats(); redrawOverlay(true);
+  saveRun(); updateButtons(); updateStats();
 }
 function resetConfirm() { clearTimeout(confirmTimer); confirmTimer = null; el.restart.textContent = 'Restart'; el.restart.classList.remove('warn'); }
-function flash(btn, text) {
-  const old = btn.dataset.label || btn.textContent; btn.dataset.label = old;
-  btn.textContent = text; setTimeout(() => { btn.textContent = old; }, 2000);
+function flash(node, text) {
+  const old = node.dataset.label || node.textContent; node.dataset.label = old;
+  node.textContent = text; setTimeout(() => { node.textContent = old; delete node.dataset.label; updateButtons(); }, 2000);
 }
 function toggleUnit() {
   unit = unit === 'km' ? 'mi' : 'km';
@@ -141,12 +156,12 @@ async function requestWakeLock() {
   } catch (e) { wakeLock = null; }
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') { if (run.state !== 'idle') requestWakeLock(); }
+  if (document.visibilityState === 'visible') { if (run.state !== 'idle' || pod.connected) requestWakeLock(); }
   else saveRun();
 });
 addEventListener('pagehide', saveRun);
 
-// ---------- display ----------
+// ---------- stats and buttons ----------
 const fmtDist = (m) => (m / UNITS[unit].len).toFixed(2);
 function fmtClock(sec) {
   sec = Math.max(0, Math.floor(sec));
@@ -168,7 +183,10 @@ function updateStats() {
   el.pu.textContent = '/' + u.label;
   el.unit.textContent = u.label;
   el.time.textContent = fmtClock(elapsed() / 1000);
-  if (run.state === 'finished') { el.paceLabel.textContent = 'Avg pace'; el.pace.textContent = fmtPace(avgPace()); }
+  const done = run.state === 'finished';
+  el.top.classList.toggle('done', done);
+  el.distLabel.textContent = done ? 'Finished' : 'Distance';
+  if (done) { el.paceLabel.textContent = 'Avg pace'; el.pace.textContent = fmtPace(avgPace()); }
   else {
     el.paceLabel.textContent = 'Pace';
     const fresh = performance.now() - lastPktTime < 5000;
@@ -176,60 +194,214 @@ function updateStats() {
   }
 }
 function updateButtons() {
-  el.start.classList.toggle('active', run.state === 'running');
-  el.stop.classList.toggle('active', run.state === 'paused');
-  el.start.disabled = run.state === 'finished';
+  el.connect.className = conn;
+  if (!el.connLabel.dataset.label) {
+    el.connLabel.textContent = { idle: 'Connect', connecting: 'Connecting…', connected: 'Connected', lost: 'Reconnect' }[conn];
+  }
+  el.start.classList.toggle('on', run.state === 'running');
+  el.start.textContent = run.state === 'paused' ? 'Resume' : 'Start';
+  el.start.disabled = run.state === 'finished' || (!pod.connected && !SIM);
   el.stop.disabled = run.state !== 'running';
-}
-
-let drawnAt = -1;
-function shownDistance() {
-  let d = run.dist;
-  if (run.state === 'running' && lastPktTime) d += speedEma * Math.min((performance.now() - lastPktTime) / 1000, 1.5);
-  return Math.min(d, total);
-}
-function redrawOverlay(force) {
-  if (!scene) return;
-  const d = shownDistance();
-  if (!force && Math.abs(d - drawnAt) < 1) return;
-  drawnAt = d;
-  drawOverlay(scene, overlayBuf, d, true);
-  el.overlay.getContext('2d').putImageData(overlayImg, 0, 0);
 }
 
 let lastSave = 0;
 setInterval(() => {
   updateStats();
-  redrawOverlay(false);
   if (run.state === 'running' && Date.now() - lastSave > 2000) { lastSave = Date.now(); saveRun(); }
 }, 200);
 
-// ---------- map ----------
-const BUFFER_WIDTH = 360;
-let builtFor = null;
-function buildMap() {
-  const r = el.map.getBoundingClientRect();
-  if (r.width < 10 || r.height < 10) return;
-  const W = BUFFER_WIDTH, H = Math.round((W * r.height) / r.width);
-  if (builtFor && builtFor[0] === W && Math.abs(builtFor[1] - H) < 3) return;
-  builtFor = [W, H];
-  el.loading.hidden = false;
-  setTimeout(() => {
-    scene = buildScene(data, W, H, { heightFactor: 1.1 });
-    for (const c of [el.scenery, el.overlay]) { c.width = W; c.height = H; }
-    el.scenery.getContext('2d').putImageData(new ImageData(scene.pixels, W, H), 0, 0);
-    overlayBuf = new Uint8ClampedArray(W * H * 4);
-    overlayImg = new ImageData(overlayBuf, W, H);
+// ---------- map view ----------
+// The world is drawn in a worker as 256x256 chunks of "world pixels" (1 m = 4.5 px east-west).
+// Here they are scaled up by an integer factor P and scrolled with device-pixel precision,
+// so the arrow stays in the middle of the screen.
+const ctx = el.view.getContext('2d', { alpha: false });
+const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+const chunks = new Map(); // key -> ImageBitmap
+const pending = new Set();
+let samples = null, P = 4, devW = 0, devH = 0, dirty = true;
+let ov = null, octx = null; // low-res overlay (blue trail), world-pixel resolution
+
+worker.onmessage = async (ev) => {
+  const m = ev.data;
+  if (m.type === 'ready') {
+    samples = m.samples;
     el.loading.hidden = true;
-    redrawOverlay(true);
-  }, 20);
+    dirty = true;
+  } else if (m.type === 'chunk') {
+    const img = new ImageData(new Uint8ClampedArray(m.buf), CHUNK, CHUNK);
+    const bmp = await createImageBitmap(img);
+    pending.delete(m.key);
+    chunks.set(m.key, bmp);
+    pruneChunks();
+    dirty = true;
+  }
+};
+worker.onerror = () => { el.loading.textContent = 'Could not draw the map'; };
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  devW = Math.round(innerWidth * dpr); devH = Math.round(innerHeight * dpr);
+  el.view.width = devW; el.view.height = devH;
+  P = Math.max(1, Math.round(devW / (VIEW_METRES * PX)));
+  ov = document.createElement('canvas');
+  ov.width = Math.ceil(devW / P) + 2; ov.height = Math.ceil(devH / P) + 2;
+  octx = ov.getContext('2d');
+  dirty = true;
 }
-let resizeTimer = null;
-addEventListener('resize', () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(buildMap, 300); });
+addEventListener('resize', resize);
+resize();
+
+// position on the trail at distance d (global world px), binary search on the 0.5 m samples
+function posAt(d) {
+  const { x, y, a } = samples, n = a.length;
+  if (d <= a[0]) return [x[0], y[0]];
+  if (d >= a[n - 1]) return [x[n - 1], y[n - 1]];
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (a[mid] <= d) lo = mid; else hi = mid; }
+  const t = (d - a[lo]) / (a[hi] - a[lo] || 1);
+  return [x[lo] + (x[hi] - x[lo]) * t, y[lo] + (y[hi] - y[lo]) * t];
+}
+
+function shownDistance() {
+  let d = run.dist;
+  if (run.state === 'running' && lastPktTime) d += speedEma * Math.min((performance.now() - lastPktTime) / 1000, 1.5);
+  return Math.min(d, total);
+}
+
+let camD = null, heading = null, lastFrame = 0, camX = 0, camY = 0;
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.1, (now - (lastFrame || now)) / 1000); lastFrame = now;
+  if (!samples) return;
+  const target = shownDistance();
+  if (camD == null || Math.abs(target - camD) > 60) camD = target;
+  else camD += (target - camD) * (1 - Math.exp(-dt / 0.3));
+  const [x, y] = posAt(camD);
+  // heading on the ground plane (screen y is half the ground scale), smoothed
+  const [ax, ay] = posAt(camD - 3), [bx, by] = posAt(Math.min(camD + 5, total));
+  if (Math.hypot(bx - ax, by - ay) > 2) {
+    const h = Math.atan2(2 * (by - ay), bx - ax);
+    if (heading == null) heading = h;
+    else {
+      let dh = h - heading; dh -= Math.round(dh / (2 * Math.PI)) * 2 * Math.PI;
+      heading += dh * (1 - Math.exp(-dt / 0.35));
+    }
+  }
+  if (dirty || Math.abs(x - camX) > 0.01 || Math.abs(y - camY) > 0.01 || drawnD !== camD) {
+    camX = x; camY = y;
+    draw();
+  }
+}
+requestAnimationFrame(frame);
+
+let drawnD = -1;
+function draw() {
+  dirty = false; drawnD = camD;
+  const left = camX - devW / (2 * P), topY = camY - devH / (2 * P);
+  const bx = Math.floor(left), by = Math.floor(topY);
+  const ox = Math.round((left - bx) * P), oy = Math.round((topY - by) * P);
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = '#c25f36';
+  ctx.fillRect(0, 0, devW, devH);
+
+  // chunks: visible ones first, then a ring around them
+  const cx0 = Math.floor(bx / CHUNK), cx1 = Math.floor((bx + ov.width) / CHUNK);
+  const cy0 = Math.floor(by / CHUNK), cy1 = Math.floor((by + ov.height) / CHUNK);
+  const need = [];
+  for (let cy = cy0 - 1; cy <= cy1 + 1; cy++) for (let cx = cx0 - 1; cx <= cx1 + 1; cx++) {
+    const key = cx + ',' + cy, bmp = chunks.get(key);
+    const vis = cx >= cx0 && cx <= cx1 && cy >= cy0 && cy <= cy1;
+    if (bmp) { if (vis) ctx.drawImage(bmp, (cx * CHUNK - bx) * P - ox, (cy * CHUNK - by) * P - oy, CHUNK * P, CHUNK * P); }
+    else if (!pending.has(key)) {
+      const dx = (cx + 0.5) * CHUNK - camX, dy = (cy + 0.5) * CHUNK - camY;
+      need.push([dx * dx + dy * dy + (vis ? 0 : 1e9), cx, cy, key]);
+    }
+  }
+  need.sort((p, q) => p[0] - q[0]);
+  for (const [, cx, cy, key] of need) {
+    if (pending.size >= 3) break;
+    pending.add(key);
+    worker.postMessage({ type: 'chunk', cx, cy, key });
+  }
+
+  // blue trail: the part already run, drawn as pixel blocks in world pixels
+  octx.clearRect(0, 0, ov.width, ov.height);
+  const { x, y, a } = samples, W = ov.width, H = ov.height;
+  const pass = (col, w, h) => {
+    octx.fillStyle = col;
+    for (let k = 0; k < a.length && a[k] <= camD; k++) {
+      const px = Math.round(x[k] - bx), py = Math.round(y[k] - by);
+      if (px < -6 || py < -6 || px > W + 6 || py > H + 6) continue;
+      octx.fillRect(px - (w >> 1), py - (h >> 1), w, h);
+    }
+  };
+  pass('#123a78', 7, 4);
+  pass('#2f86e8', 5, 2);
+  pass('#8cc8ff', 2, 1);
+  ctx.drawImage(ov, -ox, -oy, W * P, H * P);
+
+  // arrow, always in the middle of the screen
+  const A = arrowSprite(heading || 0);
+  ctx.drawImage(A, Math.round(devW / 2 - (A.width / 2) * P), Math.round(devH / 2 - (A.height / 2) * P), A.width * P, A.height * P);
+}
+
+function pruneChunks() {
+  if (chunks.size <= 90) return;
+  const list = [...chunks.keys()].map((k) => {
+    const [cx, cy] = k.split(',').map(Number);
+    return [Math.hypot((cx + 0.5) * CHUNK - camX, (cy + 0.5) * CHUNK - camY), k];
+  }).sort((p, q) => q[0] - p[0]);
+  for (let i = 0; i < chunks.size - 70 && i < list.length; i++) { chunks.get(list[i][1]).close(); chunks.delete(list[i][1]); }
+}
+
+// pixel-art arrow lying on the ground, rotated in 64 steps
+const arrowCache = new Map();
+function arrowSprite(theta) {
+  const step = Math.round((theta / (2 * Math.PI)) * 64) & 63;
+  if (arrowCache.has(step)) return arrowCache.get(step);
+  const th = (step / 64) * 2 * Math.PI, S = 56, c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d'), img = g.createImageData(S, S), d = img.data;
+  const poly = [[19, 0], [-13, -15], [-6, 0], [-13, 15]];
+  const inside = (u, v) => {
+    let ins = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i], [xj, yj] = poly[j];
+      if ((yi > v) !== (yj > v) && u < ((xj - xi) * (v - yi)) / (yj - yi) + xi) ins = !ins;
+    }
+    return ins;
+  };
+  const cs = Math.cos(th), sn = Math.sin(th), mask = new Int8Array(S * S);
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const gu = x + 0.5 - S / 2, gv = (y + 0.5 - S / 2) * 2;
+    const lu = gu * cs + gv * sn, lv = -gu * sn + gv * cs;
+    if (inside(lu, lv)) mask[y * S + x] = lv < 0 ? 1 : 2;
+  }
+  const set = (i, r, gg, b) => { d[i * 4] = r; d[i * 4 + 1] = gg; d[i * 4 + 2] = b; d[i * 4 + 3] = 255; };
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const i = y * S + x;
+    if (mask[i] === 1) set(i, 255, 236, 120);
+    else if (mask[i] === 2) set(i, 240, 182, 40);
+    else {
+      let edge = false, below = false;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const xx = x + dx, yy = y + dy;
+        if (xx >= 0 && yy >= 0 && xx < S && yy < S && mask[yy * S + xx]) edge = true;
+      }
+      if (y >= 2 && mask[(y - 2) * S + x]) below = true;
+      if (edge) set(i, 36, 18, 8);
+      else if (below) { d[i * 4 + 3] = 90; } // soft drop shadow
+    }
+  }
+  g.putImageData(img, 0, 0);
+  arrowCache.set(step, c);
+  return c;
+}
 
 // ---------- share ----------
+let shareScene = null;
 async function share() {
-  if (!scene) return;
+  if (!data) return;
   const blob = await shareImage();
   const file = new File([blob], 'sedona-loop.png', { type: 'image/png' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -242,15 +414,16 @@ async function share() {
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
 function shareImage() {
-  const { width: W, height: H } = scene;
+  // whole-loop overview, drawn once on demand
+  if (!shareScene) shareScene = buildScene(data, 360, 360, { heightFactor: 1.1 });
+  const scene = shareScene, { width: W, height: H } = scene;
   let [x0, y0, x1, y1] = scene.loopBox;
   x0 = Math.max(0, x0 - 14); x1 = Math.min(W, x1 + 15); y0 = Math.max(0, y0 - 14); y1 = Math.min(H, y1 + 14);
   const cw = x1 - x0, ch = y1 - y0, OUT = 1080, k = Math.max(1, Math.floor(OUT / cw));
   const mapW = cw * k, mapH = ch * k, pad = Math.floor((OUT - mapW) / 2), panel = 420;
-  // compose scenery + progress at buffer resolution, then scale up without smoothing
   const src = document.createElement('canvas'); src.width = W; src.height = H;
   const sctx = src.getContext('2d');
-  sctx.drawImage(el.scenery, 0, 0);
+  sctx.putImageData(new ImageData(scene.pixels, W, H), 0, 0);
   const buf = new Uint8ClampedArray(W * H * 4);
   drawOverlay(scene, buf, run.dist, run.state !== 'finished');
   const tmp = document.createElement('canvas'); tmp.width = W; tmp.height = H;
@@ -286,18 +459,19 @@ function shareImage() {
 }
 
 // ---------- boot ----------
+el.connect.addEventListener('click', connect);
 el.start.addEventListener('click', start);
 el.stop.addEventListener('click', pause);
 el.restart.addEventListener('click', restart);
 el.share.addEventListener('click', share);
 el.unit.addEventListener('click', toggleUnit);
-window.__app = { get run() { return run; }, get scene() { return scene; } };
+window.__app = { get run() { return run; }, get P() { return P; }, get chunks() { return chunks.size; } };
 
 fetch('data/trail.json').then((r) => r.json()).then((d) => {
   data = d;
   total = routeLength(d.route);
   if (run.dist > total) run.dist = total;
   updateStats(); updateButtons();
-  buildMap();
+  worker.postMessage({ type: 'init', data: d });
 });
-updateButtons();
+updateStats(); updateButtons();
