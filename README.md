@@ -36,10 +36,10 @@ Hold the phone in landscape (portrait shows a "rotate your phone" message). Dist
 top, pace and time at the bottom.
 
 1. Open the page in Chrome on Android, with Bluetooth on.
-2. **Connect** (top left) pairs the pod (first time: pick it in the chooser). Its dot shows the
-   status: green when connected, red when the connection was lost.
+2. **Connect** (top left) pairs the pod or the treadmill (first time: pick it in the chooser). Its
+   dot shows the status: green when connected, red when the connection was lost.
 3. **Play/pause** (bottom left) starts the run, pauses it and resumes it. It stays disabled until
-   the pod is connected. Movement while paused is ignored.
+   the pod or treadmill is connected. Movement while paused is ignored.
 4. **Stop** (square, bottom left) ends the run after a second confirming tap. A stopped run cannot
    be resumed; pace becomes average pace.
 5. Once the run is stopped or the loop is finished, **Share** and **Restart** appear on the right.
@@ -53,14 +53,22 @@ At the full distance the run finishes and the stats freeze. The screen stays awa
 the run is saved locally so an accidental reload does not lose it, and if the pod disconnects the
 run pauses (Connect shows Reconnect). There is no audio.
 
-## Pod
+## Pod or treadmill
 
-Running Speed and Cadence service `0x1814`, measurement characteristic `0x2A53`. Distance is the
-change in the pod's total distance field since Start; if the pod does not send it, speed is
-integrated over time.
+**Connect** opens one Bluetooth chooser that lists both footpods and treadmills; pick either.
 
-If the app reads long or short against your treadmill, change `CALIBRATION` at the top of
-`js/app.js` (default `1.0`, applied to speed and distance).
+- **Footpod** (e.g. Zwift RunPod): Running Speed and Cadence service `0x1814`, measurement
+  characteristic `0x2A53`.
+- **Treadmill** (e.g. Domyos Run 100 E): Fitness Machine service `0x1826`, Treadmill Data
+  characteristic `0x2ACD`. The app only listens. It never writes to the treadmill's control point,
+  so it cannot start, stop or change the speed of the belt.
+
+Distance is the change in the device's total distance since Start; if the device does not send
+it, speed is integrated over time. Treadmills may split one record over several packets, some
+without a speed field; those are handled.
+
+If the footpod reads long or short against your treadmill, change `CALIBRATION` at the top of
+`js/app.js` (default `1.0`, applied to footpod speed and distance only, never to treadmill data).
 
 ## Testing without running
 

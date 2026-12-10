@@ -2,8 +2,8 @@ import { buildScene, drawOverlay, routeLength } from './overview.js';
 import { CHUNK, PX } from './world.js';
 import { Pod, SimPod } from './pod.js';
 
-// Multiplies the pod's speed and distance. Raise it if the app counts less than the
-// treadmill, lower it if it counts more (e.g. 1.03 = +3 %).
+// Multiplies the footpod's speed and distance (not the treadmill's). Raise it if the app counts
+// less than the treadmill, lower it if it counts more (e.g. 1.03 = +3 %).
 const CALIBRATION = 1.0;
 
 const VIEW_METRES = 150;          // terrain across the screen
@@ -45,7 +45,8 @@ function saveRun() {
 }
 
 // ---------- pod ----------
-let lastTotal = null, lastPktTime = 0, speed = 0, speedEma = 0;
+let lastTotal = null, lastPktTime = 0, lastSpeedTime = 0, lastDistTime = 0, speed = 0, speedEma = 0;
+let hasTotal = false, speedCount = 0; // once a device has sent total distance, only its changes count
 let conn = 'idle'; // idle | connecting | connected | lost
 const PodClass = SIM ? SimPod : Pod;
 const pod = new PodClass(onPacket, onPodState, SIM_FACTOR);
@@ -55,34 +56,39 @@ function onPodState(s) {
   if (s === 'connected') conn = 'connected';
   if (s === 'disconnected') {
     conn = 'lost';
-    lastTotal = null; lastPktTime = 0; speedEma = 0;
+    lastTotal = null; lastPktTime = 0; lastSpeedTime = 0; speedEma = 0; hasTotal = false; speedCount = 0;
     if (run.state === 'running') pause(); // keep the run; Connect, then Start resumes
   }
   updateButtons();
 }
 
-function onPacket(p, t) {
-  speed = p.speed * CALIBRATION;
-  const dtp = lastPktTime ? (t - lastPktTime) / 1000 : 0;
-  speedEma = speedEma ? speedEma + (speed - speedEma) * (1 - Math.exp(-dtp / 4)) : speed;
-  if (run.state === 'running') {
-    if (p.total != null) {
-      if (lastTotal != null) {
-        let d = p.total - lastTotal;
-        if (d < 0) d += 429496729.6; // uint32 wrap
-        if (d >= 0 && d < 200) addDistance(d * CALIBRATION);
-      }
-    } else if (lastPktTime) {
-      addDistance(speed * Math.min(dtp, 3));
-    }
+function onPacket(p, t, kind) {
+  const cal = kind === 'treadmill' ? 1 : CALIBRATION;
+  if (p.speed != null) { // split treadmill packets may carry no speed
+    const dts = lastSpeedTime ? (t - lastSpeedTime) / 1000 : 0;
+    speed = p.speed * cal;
+    speedEma = speedEma ? speedEma + (speed - speedEma) * (1 - Math.exp(-dts / 4)) : speed;
+    // no total distance from this device (after a few packets to be sure): integrate speed
+    if (p.total == null) speedCount++;
+    if (run.state === 'running' && !hasTotal && speedCount > 2 && lastSpeedTime) addDistance(speed * Math.min(dts, 3));
+    lastSpeedTime = t;
   }
-  // while paused the baseline keeps moving, so movement while paused is ignored
-  lastTotal = p.total;
+  if (p.total != null) {
+    hasTotal = true;
+    if (run.state === 'running' && lastTotal != null) {
+      let d = p.total - lastTotal;
+      if (d < 0) d = lastTotal > p.wrap * 0.9 ? d + p.wrap : 0; // counter wrap, or the device reset it
+      if (d < 200) addDistance(d * cal);
+    }
+    // while paused the baseline keeps moving, so movement while paused is ignored
+    lastTotal = p.total;
+  }
   lastPktTime = t;
 }
 
 function addDistance(d) {
-  run.dist += d;
+  if (d <= 0) return;
+  run.dist += d; lastDistTime = performance.now();
   if (run.dist >= total) finish();
 }
 
@@ -212,7 +218,7 @@ function updateStats() {
 function updateButtons() {
   el.connect.className = 'chip ' + conn;
   if (!el.connLabel.dataset.label) {
-    el.connLabel.textContent = { idle: 'Connect', connecting: 'Pairing…', connected: 'Pod', lost: 'Reconnect' }[conn];
+    el.connLabel.textContent = { idle: 'Connect', connecting: 'Pairing…', connected: pod.kind === 'treadmill' ? 'Treadmill' : 'Pod', lost: 'Reconnect' }[conn];
   }
   const running = run.state === 'running';
   el.play.classList.toggle('running', running);
@@ -284,7 +290,7 @@ function posAt(d) {
 
 function shownDistance() {
   let d = run.dist;
-  if (run.state === 'running' && lastPktTime) d += speedEma * Math.min((performance.now() - lastPktTime) / 1000, 1.5);
+  if (run.state === 'running' && lastDistTime) d += speedEma * Math.min((performance.now() - lastDistTime) / 1000, 1.5);
   return Math.min(d, total);
 }
 
@@ -295,7 +301,7 @@ function frame(now) {
   if (!samples) return;
   const target = shownDistance();
   if (camD == null || Math.abs(target - camD) > 60) camD = target;
-  else camD += (target - camD) * (1 - Math.exp(-dt / 0.3));
+  else if (target > camD) camD += (target - camD) * (1 - Math.exp(-dt / 0.3)); // never slide backwards
   const [x, y] = posAt(camD);
   // heading on the ground plane (screen y is half the ground scale), smoothed
   const [ax, ay] = posAt(camD - 3), [bx, by] = posAt(Math.min(camD + 5, total));
