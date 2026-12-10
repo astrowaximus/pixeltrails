@@ -17,6 +17,7 @@ const UNITS = { km: { len: 1000, label: 'km' }, mi: { len: 1609.344, label: 'mi'
 const params = new URLSearchParams(location.search);
 const SIM = params.has('sim') && params.get('sim') !== '0';
 const SIM_FACTOR = Math.max(1, Number(params.get('sim')) || 1);
+const PROMO = params.has('promo'); // promo video capture: an outside script drives the camera and stats
 
 const $ = (id) => document.getElementById(id);
 const el = {
@@ -287,6 +288,7 @@ const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'modu
 const chunks = new Map(); // 'lod:cx,cy' -> ImageBitmap
 const pending = new Set();
 let samples = null, zoomRaw = null, zoomW = null;
+const LOD_MAX = 3;
 let viewM = VIEW_METRES, P = 1, lod = 0, devW = 0, devH = 0, AS = 3, dirty = true, firstFill = true;
 let mid = null, mctx = null, midN = 0, midLod = -1, midKey = '';
 
@@ -332,7 +334,8 @@ function zoomAt(d) {
 function setZoom(m) {
   viewM = m;
   P = devW / (viewM * PX);
-  if (lod === 0 && P < 0.67) lod = 1; else if (lod === 1 && P > 0.73) lod = 0; // hysteresis
+  while (lod < LOD_MAX && P * (1 << lod) < 0.67) lod++; // with hysteresis
+  while (lod > 0 && P * (1 << lod) > 1.46) lod--;
 }
 function resize() {
   const dpr = window.devicePixelRatio || 1;
@@ -369,7 +372,7 @@ let camD = null, heading = null, lastFrame = 0, camX = 0, camY = 0;
 function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min(0.1, (now - (lastFrame || now)) / 1000); lastFrame = now;
-  if (!samples) return;
+  if (!samples || PROMO) return;
   const target = shownDistance();
   let snap = false;
   if (camD == null || Math.abs(target - camD) > 60) { camD = target; snap = true; }
@@ -395,7 +398,7 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
-let drawnD = -1, drawnM = -1;
+let drawnD = -1, drawnM = -1, drawMissing = 0;
 function draw() {
   drawnD = camD; drawnM = viewM;
   const L = lod, S = 1 << L, PL = P * S, N = Math.max(1, Math.ceil(PL - 0.05));
@@ -434,6 +437,7 @@ function draw() {
     pending.add(key);
     worker.postMessage({ type: 'chunk', cx, cy, lod: L, key });
   }
+  drawMissing = missing;
   if (firstFill) { // keep "Drawing map" up until the first screen is complete
     if (missing) return;
     firstFill = false; el.loading.hidden = true;
@@ -456,14 +460,11 @@ function draw() {
       const bmp = chunks.get(L + ':' + cx + ',' + cy);
       if (bmp) { mctx.drawImage(bmp, X, Y, Z, Z); continue; }
       // not rendered yet: borrow the other level so there is no hole
-      if (L === 1) {
-        for (let q = 0; q < 4; q++) {
-          const c0 = chunks.get('0:' + (cx * 2 + (q & 1)) + ',' + (cy * 2 + (q >> 1)));
-          if (c0) mctx.drawImage(c0, X + (q & 1) * Z / 2, Y + (q >> 1) * Z / 2, Z / 2, Z / 2);
-        }
-      } else {
-        const c1 = chunks.get('1:' + (cx >> 1) + ',' + (cy >> 1));
-        if (c1) mctx.drawImage(c1, (cx & 1) * CHUNK / 2, (cy & 1) * CHUNK / 2, CHUNK / 2, CHUNK / 2, X, Y, Z, Z);
+      const up = chunks.get((L + 1) + ':' + (cx >> 1) + ',' + (cy >> 1));
+      if (up) mctx.drawImage(up, (cx & 1) * CHUNK / 2, (cy & 1) * CHUNK / 2, CHUNK / 2, CHUNK / 2, X, Y, Z, Z);
+      if (L > 0) for (let q = 0; q < 4; q++) {
+        const dn = chunks.get((L - 1) + ':' + (cx * 2 + (q & 1)) + ',' + (cy * 2 + (q >> 1)));
+        if (dn) mctx.drawImage(dn, X + (q & 1) * Z / 2, Y + (q >> 1) * Z / 2, Z / 2, Z / 2);
       }
     }
     // blue trail: the part already run, as blocks of pixels
@@ -486,15 +487,16 @@ function draw() {
   const k = PL / N;
   ctx.drawImage(mid, -(leftL - bx) * PL, -(topL - by) * PL, mid.width * k, mid.height * k);
 
-  // arrow, always in the middle of the screen, at its own integer scale
-  const A = arrowSprite(heading || 0);
+  // arrow on the runner (the middle of the screen while running), at its own integer scale
+  const A = arrowSprite(heading || 0), [rx, ry] = posAt(camD);
+  const ax = devW / 2 + (rx - camX) * P, ay = devH / 2 + (ry - camY) * P;
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(A, Math.round(devW / 2 - (A.width / 2) * AS), Math.round(devH / 2 - (A.height / 2) * AS), A.width * AS, A.height * AS);
+  ctx.drawImage(A, Math.round(ax - (A.width / 2) * AS), Math.round(ay - (A.height / 2) * AS), A.width * AS, A.height * AS);
 }
 
 // Keep up to 200 chunks of the level in use and 30 of the other, dropping those farthest away.
 function pruneChunks() {
-  for (const L of [0, 1]) {
+  for (let L = 0; L <= LOD_MAX; L++) {
     const keys = [...chunks.keys()].filter((k) => k[0] === String(L));
     const max = L === lod ? 200 : 30, keep = L === lod ? 170 : 30;
     if (keys.length <= max) continue;
@@ -635,6 +637,22 @@ el.restart.addEventListener('click', restart);
 el.share.addEventListener('click', share);
 el.unit.addEventListener('click', toggleUnit);
 window.__app = { get run() { return run; }, get P() { return P; }, get chunks() { return chunks.size; }, get viewM() { return viewM; }, get lod() { return lod; } };
+
+// ?promo: an outside capture script places the camera and sets the run, one frame at a time.
+// show({ d, x, y, m, heading, dist, ms, pace, state }) draws and returns how many visible chunks are still missing.
+if (PROMO) window.__promo = {
+  get ready() { return !!samples && !!zoomW; },
+  get total() { return total; },
+  posAt: (d) => posAt(d), zoomAt: (d) => zoomAt(d),
+  show(f) {
+    camD = f.d; camX = f.x; camY = f.y; heading = f.heading; setZoom(f.m);
+    run.state = f.state; run.dist = f.dist; run.activeMs = f.ms; segStart = null;
+    speedEma = f.pace ? UNITS[unit].len / f.pace : 0; lastPktTime = Infinity;
+    updateStats(); updateButtons();
+    draw();
+    return drawMissing + (firstFill ? 1 : 0);
+  },
+};
 
 fetch('data/trail.json').then((r) => r.json()).then((d) => {
   data = d;
