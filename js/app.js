@@ -275,6 +275,8 @@ function resize() {
   dirty = true;
 }
 addEventListener('resize', resize);
+document.addEventListener('fullscreenchange', () => { resize(); requestAnimationFrame(resize); });
+if (window.visualViewport) visualViewport.addEventListener('resize', resize);
 resize();
 
 // position on the trail at distance d (global world px), binary search on the 0.5 m samples
@@ -483,6 +485,22 @@ function shareImage() {
   g.font = font(500, 24); g.fillStyle = '#a07a5c'; g.fillText(data.attribution || '© OpenStreetMap contributors', 48, mapH + panel - 36);
   return new Promise((res) => c.toBlob(res, 'image/png'));
 }
+
+// ---------- full screen ----------
+// Installed from the home screen the manifest already gives full screen. In a normal Chrome tab,
+// ask for it on a tap (it needs a user gesture) whenever the page is not full screen.
+const standalone = () => matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches;
+function goFullscreen() {
+  if (standalone() || document.fullscreenElement || !document.documentElement.requestFullscreen) return;
+  document.documentElement.requestFullscreen({ navigationUI: 'hide' })
+    .then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => {}))
+    .catch(() => {});
+}
+// any tap except Share (which opens the share sheet)
+document.addEventListener('click', (ev) => { if (!ev.target.closest('#share')) goFullscreen(); }, true);
+
+// service worker: no caching, only there so the app installs (see sw.js)
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 
 // ---------- boot ----------
 el.connect.addEventListener('click', connect);

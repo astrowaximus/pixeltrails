@@ -53,6 +53,17 @@ At the full distance the run finishes and the stats freeze. The screen stays awa
 the run is saved locally so an accidental reload does not lose it, and if the pod disconnects the
 run pauses (Connect shows Reconnect). There is no audio.
 
+## Full screen and home screen
+
+In Chrome on Android, open the menu and choose **Add to Home screen** (or **Install app**). The
+installed app opens full screen in landscape, with no address bar, navigation bar or status bar.
+In a normal Chrome tab, the first tap asks for full screen, and the next tap asks again if you
+leave it. Buttons stay clear of the camera cutout.
+
+The small service worker (`sw.js`) caches nothing: every file is fetched from the network and
+revalidated, so the installed app always runs the latest version after a push. It needs a
+connection to load.
+
 ## Pod or treadmill
 
 **Connect** opens one Bluetooth chooser that lists both footpods and treadmills; pick either.

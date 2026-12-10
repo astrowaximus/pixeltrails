@@ -1,0 +1,17 @@
+{
+  "name": "Sedona Loop",
+  "short_name": "Sedona",
+  "description": "Treadmill replay of the Courthouse Butte and Bell Rock Loop.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#1c120d",
+  "theme_color": "#1c120d",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
