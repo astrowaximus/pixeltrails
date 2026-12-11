@@ -1,33 +1,27 @@
-// Builds the tile world once, then renders 256x256 px chunks on request.
-// lod 0: full resolution. lod L: a (256 << L) world-px square averaged down to 256x256, for far zoom.
-import { buildWorld, makeSprites, renderChunk, zoomProfile, CHUNK } from './world.js';
+// Draws one map. 'init' loads the map's renderer (maps/<id>/world.js) and builds its world once;
+// then 'chunk' renders 256x256 px chunks (lod L: a (256 << L) world-px square) and 'share' the
+// whole-loop picture for the Share image.
+let M = null, W = null, SP = null, data = null, ready = null;
 
-let W = null, SP = null;
-const tmp = new Uint32Array(CHUNK * CHUNK);
-onmessage = (ev) => {
+async function init(m) {
+  M = await import(m.world);
+  data = m.data;
+  W = M.buildWorld(data);
+  SP = M.makeSprites();
+  const s = W.samples, z = M.zoomProfile(W);
+  postMessage({ type: 'ready', samples: { x: s.x, y: s.y, a: s.a, o: s.o }, zoom: z, total: W.total });
+}
+
+onmessage = async (ev) => {
   const m = ev.data;
-  if (m.type === 'init') {
-    W = buildWorld(m.data);
-    SP = makeSprites();
-    const s = W.samples, z = zoomProfile(W);
-    postMessage({ type: 'ready', samples: { x: s.x, y: s.y, a: s.a }, zoom: z, total: W.total });
-  } else if (m.type === 'chunk') {
-    const out = new Uint32Array(CHUNK * CHUNK);
-    if (!m.lod) renderChunk(W, SP, m.cx, m.cy, CHUNK, CHUNK, out);
-    else {
-      const n = 1 << m.lod, H = CHUNK / n, A = n * n;
-      for (let qy = 0; qy < n; qy++) for (let qx = 0; qx < n; qx++) {
-        renderChunk(W, SP, m.cx * n + qx, m.cy * n + qy, CHUNK, CHUNK, tmp);
-        for (let y = 0; y < H; y++) for (let x = 0; x < H; x++) {
-          let r = 0, g = 0, b = 0;
-          for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-            const v = tmp[(n * y + j) * CHUNK + n * x + i];
-            r += v & 255; g += (v >> 8) & 255; b += (v >> 16) & 255;
-          }
-          out[(qy * H + y) * CHUNK + qx * H + x] = (255 << 24 | Math.round(b / A) << 16 | Math.round(g / A) << 8 | Math.round(r / A)) >>> 0;
-        }
-      }
-    }
+  if (m.type === 'init') { ready = init(m); return; }
+  await ready;
+  if (m.type === 'chunk') {
+    const out = new Uint32Array(M.CHUNK * M.CHUNK);
+    M.renderChunk(W, SP, m.cx, m.cy, M.CHUNK, M.CHUNK, out, m.lod);
     postMessage({ type: 'chunk', key: m.key, buf: out.buffer }, [out.buffer]);
+  } else if (m.type === 'share') {
+    const { w, h, pixels } = M.shareMap(W, SP, data, m);
+    postMessage({ type: 'share', id: m.id, w, h, buf: pixels.buffer }, [pixels.buffer]);
   }
 };

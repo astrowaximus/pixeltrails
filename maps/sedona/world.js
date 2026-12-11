@@ -7,7 +7,8 @@
 import {
   clamp, smooth, hash2, vnoise, fbm, terrace, mulberry, haversine,
   rasterPolygon, rasterLine, distanceField,
-} from './overview.js';
+} from '../../js/util.js';
+import { buildScene, drawOverlay } from './overview.js';
 
 export const T = 5;                       // metres per tile side
 export const HALF = T / Math.SQRT2;       // 3.5355
@@ -525,7 +526,7 @@ function shadeLevel(dha, dhb) {
   return clamp(Math.round((0.38 + 0.72 * Math.max(0, lam)) * 4 - 0.55), 0, 4);
 }
 
-export function renderChunk(W, SP, cx, cy, CW, CH, out) {
+function renderTile(W, SP, cx, cy, CW, CH, out) {
   const X0 = cx * CW, Y0 = cy * CH, { i0, j0, NI, TI, TJ, HGpx, flatPx, tPark, tMat, tFeat, tBase, trailSegs, roadSegs, washSegs } = W;
   out.fill(BG);
   const put = (x, y, c) => { const xx = x - X0, yy = y - Y0; if (xx >= 0 && yy >= 0 && xx < CW && yy < CH) out[yy * CW + xx] = c; };
@@ -750,4 +751,42 @@ export function zoomProfile(W, reach = 420) {
     for (let q = k; q < Math.min(n, k + STEP); q++) { hx[q] = ax; hy[q] = ay; }
   }
   return { hx, hy };
+}
+
+// One 256x256 chunk. lod 0: full resolution. lod L: a (256 << L) world-px square averaged
+// down to 256x256, for far zoom.
+const lodTmp = new Uint32Array(CHUNK * CHUNK);
+export function renderChunk(W, SP, cx, cy, CW, CH, out, lod = 0) {
+  if (!lod) return renderTile(W, SP, cx, cy, CW, CH, out);
+  const n = 1 << lod, H = CHUNK / n, A = n * n, tmp = lodTmp;
+  for (let qy = 0; qy < n; qy++) for (let qx = 0; qx < n; qx++) {
+    renderTile(W, SP, cx * n + qx, cy * n + qy, CHUNK, CHUNK, tmp);
+    for (let y = 0; y < H; y++) for (let x = 0; x < H; x++) {
+      let r = 0, g = 0, b = 0;
+      for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+        const v = tmp[(n * y + j) * CHUNK + n * x + i];
+        r += v & 255; g += (v >> 8) & 255; b += (v >> 16) & 255;
+      }
+      out[(qy * H + y) * CHUNK + qx * H + x] = (255 << 24 | Math.round(b / A) << 16 | Math.round(g / A) << 8 | Math.round(r / A)) >>> 0;
+    }
+  }
+}
+
+// Share image: the whole-loop overview, cropped to the loop and scaled up by a whole number,
+// with the part run in blue and (unless the run has ended) the arrow.
+let shareScene = null;
+export function shareMap(W, SP, data, { dist, showArrow }) {
+  if (!shareScene) shareScene = buildScene(data, 360, 360, { heightFactor: 1.1 });
+  const scene = shareScene, SW = scene.width, SH = scene.height;
+  let [x0, y0, x1, y1] = scene.loopBox;
+  x0 = Math.max(0, x0 - 14); x1 = Math.min(SW, x1 + 15); y0 = Math.max(0, y0 - 14); y1 = Math.min(SH, y1 + 14);
+  const cw = x1 - x0, ch = y1 - y0, k = Math.max(1, Math.floor(1080 / cw)), w = cw * k, h = ch * k;
+  const over = new Uint8ClampedArray(SW * SH * 4);
+  drawOverlay(scene, over, dist, showArrow);
+  const px = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const s = ((y0 + Math.floor(y / k)) * SW + x0 + Math.floor(x / k)) * 4, src = over[s + 3] ? over : scene.pixels, o = (y * w + x) * 4;
+    px[o] = src[s]; px[o + 1] = src[s + 1]; px[o + 2] = src[s + 2]; px[o + 3] = 255;
+  }
+  return { w, h, pixels: px };
 }

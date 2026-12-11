@@ -3,14 +3,18 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#1c120d">
-<title>Sedona Loop</title>
+<meta name="theme-color" content="#17181b">
+<title>Pixel Trails</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon-192.png">
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
-<main id="app">
+<section id="home" hidden>
+  <h1>Pixel Trails</h1>
+  <div id="maps"></div>
+</section>
+<main id="app" hidden>
   <canvas id="view"></canvas>
   <div id="loading">Drawing map…</div>
 
@@ -29,6 +33,9 @@
     </div>
   </div>
 
+  <button id="back" class="chip" aria-label="Maps">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.5 4.5 8 12l7.5 7.5"/></svg>
+  </button>
   <button id="connect" class="chip"><span class="dot"></span><span id="connLabel">Connect</span></button>
 
   <div id="controls">

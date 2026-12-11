@@ -1,18 +1,23 @@
-import { buildScene, drawOverlay, routeLength } from './overview.js';
-import { CHUNK, PX } from './world.js';
+// Pixel Trails: the start screen, the run (controls, stats, Bluetooth, units, saved run, share)
+// and the map view, shared by every map. Each map's data and renderer are in maps/<id>/,
+// listed in js/maps.js; the renderer runs in a worker (js/worker.js).
+import { routeLength } from './util.js';
+import { MAPS } from './maps.js';
 import { Pod, SimPod } from './pod.js';
 
 // Multiplies the footpod's speed and distance (not the treadmill's). Raise it if the app counts
 // less than the treadmill, lower it if it counts more (e.g. 1.03 = +3 %).
 const CALIBRATION = 1.0;
 
-// Terrain across the screen (m). Near Bell Rock and Courthouse Butte the view zooms out
-// smoothly, up to ZOOM_MAX, so the rocks fit on screen. ?view=<m> fixes the zoom for testing.
+// Ground across the screen (m). Near the big landmarks the view zooms out smoothly, up to the
+// map's zoomMax, so they fit on screen. ?view=<m> fixes the zoom for testing.
 const VIEW_FIXED = Number(new URLSearchParams(location.search).get('view')) || 0;
 const VIEW_METRES = VIEW_FIXED || 400;
-const ZOOM_MAX = 1500;
-const RUN_KEY = 'sedona-run-v1';
-const UNIT_KEY = 'sedona-units';
+// Every map uses the same camera: 256 px chunks, 4.525 screen px per metre east-west.
+const CHUNK = 256, PX = 16 / (5 / Math.SQRT2);
+const MAP_KEY = 'pixel-trails-map';     // last map used
+const UNIT_KEY = 'pixel-trails-units';
+const runKey = () => map.id + '-run-v1'; // one saved run per map
 const UNITS = { km: { len: 1000, label: 'km' }, mi: { len: 1609.344, label: 'mi' } };
 const params = new URLSearchParams(location.search);
 const SIM = params.has('sim') && params.get('sim') !== '0';
@@ -25,18 +30,19 @@ const el = {
   dist: $('dist'), total: $('total'), du: $('du'), pace: $('pace'), paceLabel: $('paceLabel'), pu: $('pu'), time: $('time'),
   connect: $('connect'), connLabel: $('connLabel'), play: $('play'), stop: $('stop'), stopHint: $('stopHint'),
   after: $('after'), restart: $('restart'), share: $('share'), unit: $('unit'),
+  app: $('app'), home: $('home'), maps: $('maps'), back: $('back'),
 };
 
-let data = null, total = 0;
-let unit = localStorage.getItem(UNIT_KEY) === 'mi' ? 'mi' : 'km';
+let map = null, data = null, total = 0; // the open map (null on the start screen)
+let unit = (localStorage.getItem(UNIT_KEY) || localStorage.getItem('sedona-units')) === 'mi' ? 'mi' : 'km';
 
 // ---------- run state (persisted) ----------
 // state: idle | running | paused | stopped | finished (stopped and finished are final until Restart). dist in metres, activeMs = running time.
-let run = loadRun();
+let run = { state: 'idle', dist: 0, activeMs: 0 };
 let segStart = null; // Date.now() when the current running segment began
 function loadRun() {
   try {
-    const r = JSON.parse(localStorage.getItem(RUN_KEY));
+    const r = JSON.parse(localStorage.getItem(runKey()));
     if (r && typeof r.dist === 'number') {
       if (r.state === 'running') r.state = 'paused'; // reload interrupts the pod connection
       return r;
@@ -46,7 +52,8 @@ function loadRun() {
 }
 function elapsed() { return run.activeMs + (run.state === 'running' && segStart ? Date.now() - segStart : 0); }
 function saveRun() {
-  try { localStorage.setItem(RUN_KEY, JSON.stringify({ ...run, activeMs: elapsed(), savedAt: Date.now() })); } catch (e) { /* ignore */ }
+  if (!map) return;
+  try { localStorage.setItem(runKey(), JSON.stringify({ ...run, activeMs: elapsed(), savedAt: Date.now() })); } catch (e) { /* ignore */ }
 }
 
 // ---------- pod ----------
@@ -123,7 +130,7 @@ function onPacket(p, t, kind) {
 }
 
 function addDistance(d) {
-  if (d <= 0) return;
+  if (d <= 0 || !map) return;
   run.dist += d; lastDistTime = performance.now();
   if (run.dist >= total) finish();
 }
@@ -144,7 +151,7 @@ async function connect() {
 const ended = () => run.state === 'stopped' || run.state === 'finished';
 function playPause() { if (run.state === 'running') pause(); else start(); }
 async function start() {
-  if (run.state === 'running' || ended()) return;
+  if (run.state === 'running' || ended() || !data) return;
   if (!pod.connected) {
     if (!SIM) return;
     await connect();
@@ -224,7 +231,7 @@ document.addEventListener('visibilitychange', () => {
 addEventListener('pagehide', saveRun);
 
 // ---------- stats and buttons ----------
-const fmtDist = (m) => (m / UNITS[unit].len).toFixed(2);
+const fmtDist = (d) => (d / UNITS[unit].len).toFixed(2);
 function fmtClock(sec) {
   sec = Math.max(0, Math.floor(sec));
   const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
@@ -268,10 +275,13 @@ function updateButtons() {
   if (el.stop.disabled) disarmStop();
   el.after.hidden = !ended();
   if (!ended()) resetConfirm();
+  el.back.hidden = inProgress();
 }
+const inProgress = () => run.state === 'running' || run.state === 'paused';
 
 let lastSave = 0;
 setInterval(() => {
+  if (!map) return;
   updateStats();
   if (run.state === 'running' && Date.now() - lastSave > 2000) { lastSave = Date.now(); saveRun(); }
 }, 200);
@@ -284,15 +294,17 @@ setInterval(() => {
 // aligned to whole pixels (no seams), which is then scaled to P with smoothing and placed with
 // sub-pixel precision. Pixels stay crisp, scrolling is smooth and nothing shimmers.
 const ctx = el.view.getContext('2d', { alpha: false });
-const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+let worker = null;
 const chunks = new Map(); // 'lod:cx,cy' -> ImageBitmap
 const pending = new Set();
 let samples = null, zoomRaw = null, zoomW = null;
 const LOD_MAX = 3;
 let viewM = VIEW_METRES, P = 1, lod = 0, devW = 0, devH = 0, AS = 3, dirty = true, firstFill = true;
 let mid = null, mctx = null, midN = 0, midLod = -1, midKey = '';
+const shares = new Map(); let shareId = 0;
 
-worker.onmessage = async (ev) => {
+function onWorker(w, ev) {
+  if (w !== worker) return; // a map that has been closed
   const m = ev.data;
   if (m.type === 'ready') {
     samples = m.samples; zoomRaw = m.zoom;
@@ -300,22 +312,26 @@ worker.onmessage = async (ev) => {
     dirty = true;
   } else if (m.type === 'chunk') {
     const img = new ImageData(new Uint8ClampedArray(m.buf), CHUNK, CHUNK);
-    const bmp = await createImageBitmap(img);
-    pending.delete(m.key);
-    chunks.set(m.key, bmp);
-    pruneChunks();
-    dirty = true;
+    createImageBitmap(img).then((bmp) => {
+      if (w !== worker) return bmp.close();
+      pending.delete(m.key);
+      chunks.set(m.key, bmp);
+      pruneChunks();
+      dirty = true;
+    });
+  } else if (m.type === 'share') {
+    const cb = shares.get(m.id); shares.delete(m.id);
+    if (cb) cb(new ImageData(new Uint8ClampedArray(m.buf), m.w, m.h));
   }
-};
-worker.onerror = () => { el.loading.textContent = 'Could not draw the map'; };
+}
 
 // View width wanted at each trail sample, for this screen's shape: enough to show the nearby
 // rock face, 400 m elsewhere; widened ahead of the rocks and smoothed so the zoom eases in and out.
 function buildZoom() {
-  if (!zoomRaw || !devW) return;
+  if (!zoomRaw || !devW || !map) return;
   const { hy } = zoomRaw, n = hy.length, asp = devW / devH;
   const want = new Float32Array(n);
-  for (let k = 0; k < n; k++) want[k] = hy[k] ? Math.min(ZOOM_MAX, Math.max(VIEW_METRES, (2 * hy[k] * asp * 1.06) / PX)) : VIEW_METRES;
+  for (let k = 0; k < n; k++) want[k] = hy[k] ? Math.min(map.zoomMax, Math.max(VIEW_METRES, (2 * hy[k] * asp * 1.06) / PX)) : VIEW_METRES;
   const R1 = 120, R2 = 160; // samples are 0.5 m apart: max over +-60 m, then average over +-80 m
   const mx = new Float32Array(n);
   for (let k = 0; k < n; k++) { let v = 0; for (let q = Math.max(0, k - R1); q <= Math.min(n - 1, k + R1); q += 4) v = Math.max(v, want[q]); mx[k] = v; }
@@ -452,7 +468,7 @@ function draw() {
   if (dirty || key !== midKey) {
     dirty = false; midKey = key;
     mctx.imageSmoothingEnabled = false;
-    mctx.fillStyle = '#c25f36';
+    mctx.fillStyle = map.ground;
     mctx.fillRect(0, 0, mid.width, mid.height);
     const ex1 = Math.floor((bx + mw) / CHUNK), ey1 = Math.floor((by + mh) / CHUNK);
     for (let cy = cy0; cy <= ey1; cy++) for (let cx = cx0; cx <= ex1; cx++) {
@@ -467,10 +483,12 @@ function draw() {
         if (dn) mctx.drawImage(dn, X + (q & 1) * Z / 2, Y + (q >> 1) * Z / 2, Z / 2, Z / 2);
       }
     }
-    // blue trail: the part already run, as blocks of pixels
+    // blue trail: the part already run, as blocks of pixels; dashed where the map says it is hidden
+    const o = samples.o;
     const pass = (col, [w, h]) => {
       mctx.fillStyle = col;
       for (let k = 0; k < kRun; k++) {
+        if (o && o[k] && (k & 12)) continue;
         const px = Math.round(x[k] / S - bx), py = Math.round(y[k] / S - by);
         if (px < -8 || py < -8 || px > mw + 8 || py > mh + 8) continue;
         mctx.fillRect((px - (w >> 1)) * N, (py - (h >> 1)) * N, w * N, h * N);
@@ -554,11 +572,10 @@ function arrowSprite(theta) {
 }
 
 // ---------- share ----------
-let shareScene = null;
 async function share() {
   if (!data) return;
   const blob = await shareImage();
-  const file = new File([blob], 'sedona-loop.png', { type: 'image/png' });
+  const file = new File([blob], map.id + '-loop.png', { type: 'image/png' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
     try { await navigator.share({ files: [file], title: data.name }); return; }
     catch (e) { if (e && e.name === 'AbortError') return; }
@@ -568,48 +585,40 @@ async function share() {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 10000);
 }
-function shareImage() {
-  // whole-loop overview, drawn once on demand
-  if (!shareScene) shareScene = buildScene(data, 360, 360, { heightFactor: 1.1 });
-  const scene = shareScene, { width: W, height: H } = scene;
-  let [x0, y0, x1, y1] = scene.loopBox;
-  x0 = Math.max(0, x0 - 14); x1 = Math.min(W, x1 + 15); y0 = Math.max(0, y0 - 14); y1 = Math.min(H, y1 + 14);
-  const cw = x1 - x0, ch = y1 - y0, OUT = 1080, k = Math.max(1, Math.floor(OUT / cw));
-  const mapW = cw * k, mapH = ch * k, pad = Math.floor((OUT - mapW) / 2), panel = 420;
-  const src = document.createElement('canvas'); src.width = W; src.height = H;
-  const sctx = src.getContext('2d');
-  sctx.putImageData(new ImageData(scene.pixels, W, H), 0, 0);
-  const buf = new Uint8ClampedArray(W * H * 4);
-  drawOverlay(scene, buf, run.dist, !ended());
-  const tmp = document.createElement('canvas'); tmp.width = W; tmp.height = H;
-  tmp.getContext('2d').putImageData(new ImageData(buf, W, H), 0, 0);
-  sctx.drawImage(tmp, 0, 0);
-
+// The map's worker draws the whole loop with the part run (see shareMap in maps/<id>/world.js);
+// the stats panel below it is the same for every map, in the map's colours.
+async function shareImage() {
+  const img = await new Promise((res) => {
+    const id = ++shareId; shares.set(id, res);
+    worker.postMessage({ type: 'share', id, dist: run.dist, total, showArrow: !ended() });
+  });
+  const OUT = 1080, panel = 420, mapH = img.height, C = map.share;
   const c = document.createElement('canvas'); c.width = OUT; c.height = mapH + panel;
   const g = c.getContext('2d');
-  g.fillStyle = '#2b1b14'; g.fillRect(0, 0, c.width, c.height);
-  g.imageSmoothingEnabled = false;
-  g.drawImage(src, x0, y0, cw, ch, pad, 0, mapW, mapH);
-  g.fillStyle = '#b9673a'; g.fillRect(0, mapH, OUT, 8);
+  g.fillStyle = C.bg; g.fillRect(0, 0, c.width, c.height);
+  const pic = document.createElement('canvas'); pic.width = img.width; pic.height = mapH;
+  pic.getContext('2d').putImageData(img, 0, 0);
+  g.drawImage(pic, Math.floor((OUT - img.width) / 2), 0);
+  g.fillStyle = C.bar; g.fillRect(0, mapH, OUT, 8);
 
   const u = UNITS[unit];
   const font = (w, px) => `${w} ${px}px system-ui, -apple-system, "Segoe UI", Roboto, sans-serif`;
   const shadowText = (t, x, y, col) => { g.fillStyle = '#000'; g.fillText(t, x + 4, y + 4); g.fillStyle = col; g.fillText(t, x, y); };
   g.textBaseline = 'alphabetic'; g.textAlign = 'left';
-  g.font = font(800, 44); shadowText(data.name, 48, mapH + 80, '#fff4e0');
+  g.font = font(800, 44); shadowText(data.name, 48, mapH + 80, C.text);
   const date = new Date(run.finishedAt || Date.now()).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
   const ran = run.state === 'finished' ? `${fmtDist(total)} ${u.label}` : `${fmtDist(run.dist)} of ${fmtDist(total)} ${u.label}`;
-  g.font = font(600, 30); g.fillStyle = '#d9a77a'; g.fillText(`Sedona, Arizona · ${date} · ${ran}`, 48, mapH + 124);
+  g.font = font(600, 30); g.fillStyle = C.label; g.fillText([map.place, date, ran].filter(Boolean).join(' · '), 48, mapH + 124);
   const cols = [
     ['Time', fmtClock(elapsed() / 1000)],
     ['Avg pace', `${fmtPace(avgPace())} /${u.label}`],
   ];
   cols.forEach(([label, value], i) => {
     const x = 48 + i * 480;
-    g.font = font(700, 28); g.fillStyle = '#d9a77a'; g.fillText(label.toUpperCase(), x, mapH + 220);
-    g.font = font(800, 62); shadowText(value, x, mapH + 292, '#fff4e0');
+    g.font = font(700, 28); g.fillStyle = C.label; g.fillText(label.toUpperCase(), x, mapH + 220);
+    g.font = font(800, 62); shadowText(value, x, mapH + 292, C.text);
   });
-  g.font = font(500, 24); g.fillStyle = '#a07a5c'; g.fillText(data.attribution || '© OpenStreetMap contributors', 48, mapH + panel - 36);
+  g.font = font(500, 24); g.fillStyle = C.note; g.fillText(data.attribution || '© OpenStreetMap contributors', 48, mapH + panel - 36);
   return new Promise((res) => c.toBlob(res, 'image/png'));
 }
 
@@ -654,11 +663,58 @@ if (PROMO) window.__promo = {
   },
 };
 
-fetch('data/trail.json').then((r) => r.json()).then((d) => {
-  data = d;
-  total = routeLength(d.route);
-  if (run.dist > total) run.dist = total;
+// ---------- maps ----------
+// Opening a map loads its saved run, starts its worker and fetches its data. The pod stays
+// connected across maps. Back (top left) returns to the start screen, only when no run is in
+// progress (running or paused).
+function openMap(id) {
+  const m = MAPS.find((q) => q.id === id) || MAPS[0];
+  map = m; data = null; total = m.length;
+  try { localStorage.setItem(MAP_KEY, m.id); } catch (e) { /* ignore */ }
+  run = loadRun(); segStart = null;
+  samples = null; zoomRaw = null; zoomW = null; camD = null; heading = null;
+  firstFill = true; dirty = true; midKey = ''; lod = 0; setZoom(VIEW_METRES);
+  el.loading.textContent = 'Drawing map…'; el.loading.hidden = false;
+  el.view.style.background = m.ground;
+  el.home.hidden = true; el.app.hidden = false;
+  resize();
+  const w = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  worker = w;
+  w.onmessage = (ev) => onWorker(w, ev);
+  w.onerror = () => { if (w === worker) el.loading.textContent = 'Could not draw the map'; };
+  fetch(`maps/${m.id}/route.json`).then((r) => r.json()).then((d) => {
+    if (w !== worker) return;
+    data = d;
+    total = routeLength(d.route);
+    if (run.dist > total) run.dist = total;
+    updateStats(); updateButtons();
+    w.postMessage({ type: 'init', world: new URL(`../maps/${m.id}/world.js`, import.meta.url).href, data: d });
+  });
   updateStats(); updateButtons();
-  worker.postMessage({ type: 'init', data: d });
-});
-updateStats(); updateButtons();
+}
+function closeMap() {
+  if (!map || inProgress()) return;
+  saveRun();
+  worker.terminate(); worker = null;
+  for (const b of chunks.values()) b.close();
+  chunks.clear(); pending.clear(); shares.clear();
+  map = null; data = null; samples = null;
+  showHome();
+}
+function showHome() {
+  el.app.hidden = true; el.home.hidden = false;
+  el.maps.replaceChildren(...MAPS.map((m) => {
+    const b = document.createElement('button');
+    b.className = 'map';
+    b.innerHTML = `<img src="maps/${m.id}/thumb.png" alt=""><span class="name"></span><span class="len"></span>`;
+    b.querySelector('.name').textContent = m.name;
+    b.querySelector('.len').textContent = `${fmtDist(m.length)} ${UNITS[unit].label}`;
+    b.addEventListener('click', () => openMap(m.id));
+    return b;
+  }));
+}
+el.back.addEventListener('click', closeMap);
+
+// ?map=<id> opens that map; otherwise the last map used, or the start screen the first time.
+const first = params.get('map') || localStorage.getItem(MAP_KEY);
+if (first && MAPS.some((m) => m.id === first)) openMap(first); else showHome();

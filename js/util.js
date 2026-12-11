@@ -1,5 +1,5 @@
 // Shared helpers: noise, hashing, polygon and line rasterising, distance fields. Pure JS, no DOM.
-const RAD = Math.PI / 180;
+export const RAD = Math.PI / 180;
 export const clamp = (x, a = 0, b = 1) => (x < a ? a : x > b ? b : x);
 export const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 
@@ -101,7 +101,3 @@ export function signedField(G, rings) {
   for (let i = 0; i < m.length; i++) sd[i] = m[i] ? din[i] - G.cs / 2 : -(dout[i] - G.cs / 2);
   return sd;
 }
-
-// ---------- scene ----------
-// Builds the static scenery for a BW x BH pixel buffer. Returns the RGBA pixels plus the
-// trail rasterisation used to draw progress on top.

@@ -8,7 +8,7 @@
 // ground; a second ray towards the sun decides the shadow. Trees, cars, boats, the spider
 // sculpture and the bridge truss are drawn on top with a depth test.
 
-import { clamp, smooth, hash2, vnoise, fbm, mulberry, haversine, distanceField } from './util.js';
+import { clamp, smooth, hash2, vnoise, fbm, mulberry, haversine, distanceField } from '../../js/util.js';
 
 export const T = 5;
 export const HALF = T / Math.SQRT2;
@@ -1485,4 +1485,32 @@ export function zoomProfile(W, reach = 340) {
     for (let q = k; q < Math.min(n, k + 10); q++) { hx[q] = ax; hy[q] = ay; }
   }
   return { hx, hy };
+}
+
+// Share image: the whole loop rendered at a coarse step (world px per image px), 1080 px wide,
+// with the rest of the loop light and the part run blue. Needs OffscreenCanvas (the worker).
+export function shareMap(W, SP, data, { dist, total }) {
+  const { x, y } = W.samples, OUT = 1080;
+  if (!W.share) {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (let k = 0; k < x.length; k += 4) { x0 = Math.min(x0, x[k]); x1 = Math.max(x1, x[k]); y0 = Math.min(y0, y[k]); y1 = Math.max(y1, y[k]); }
+    const padX = (x1 - x0) * 0.06, padY = (y1 - y0) * 0.06 + 120;
+    x0 -= padX; x1 += padX; y0 -= padY; y1 += padY * 0.6;
+    const sp = (x1 - x0) / OUT, h = Math.round((y1 - y0) / sp);
+    const out = new Uint32Array(OUT * h), dep = new Float32Array(OUT * h);
+    renderRegion(W, SP, x0, y0, sp, OUT, h, out, dep);
+    W.share = { X0: x0, Y0: y0, sp, h, out };
+  }
+  const { X0, Y0, sp, h, out } = W.share;
+  const c = new OffscreenCanvas(OUT, h), g = c.getContext('2d');
+  g.putImageData(new ImageData(new Uint8ClampedArray(out.buffer.slice(0)), OUT, h), 0, 0);
+  const line = (a, b, col, wd) => {
+    g.strokeStyle = col; g.lineWidth = wd; g.lineJoin = g.lineCap = 'round'; g.beginPath();
+    for (let k = a; k < b; k += 4) { const px = (x[k] - X0) / sp, py = (y[k] - Y0) / sp; if (k === a) g.moveTo(px, py); else g.lineTo(px, py); }
+    g.stroke();
+  };
+  const n = x.length, kRun = Math.min(n, Math.round((dist / total) * n));
+  line(0, n, 'rgba(20,20,20,0.55)', 7); line(0, n, '#f2efe6', 3.5);
+  if (kRun > 1) { line(0, kRun, '#123a78', 10); line(0, kRun, '#2f86e8', 6); line(0, kRun, '#8cc8ff', 2); }
+  return { w: OUT, h, pixels: g.getImageData(0, 0, OUT, h).data };
 }
