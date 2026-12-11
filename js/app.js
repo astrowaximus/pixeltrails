@@ -666,7 +666,7 @@ if (PROMO) window.__promo = {
 // ---------- maps ----------
 // Opening a map loads its saved run, starts its worker and fetches its data. The pod stays
 // connected across maps. Back (top left) returns to the start screen, only when no run is in
-// progress (running or paused).
+// progress (running or paused). The last map opened is highlighted there.
 function openMap(id) {
   const m = MAPS.find((q) => q.id === id) || MAPS[0];
   map = m; data = null; total = m.length;
@@ -705,7 +705,7 @@ function showHome() {
   el.app.hidden = true; el.home.hidden = false;
   el.maps.replaceChildren(...MAPS.map((m) => {
     const b = document.createElement('button');
-    b.className = 'map';
+    b.className = m.id === localStorage.getItem(MAP_KEY) ? 'map last' : 'map';
     b.innerHTML = `<img src="maps/${m.id}/thumb.png" alt=""><span class="name"></span><span class="len"></span>`;
     b.querySelector('.name').textContent = m.name;
     b.querySelector('.len').textContent = `${fmtDist(m.length)} ${UNITS[unit].label}`;
@@ -715,6 +715,6 @@ function showHome() {
 }
 el.back.addEventListener('click', closeMap);
 
-// ?map=<id> opens that map; otherwise the last map used, or the start screen the first time.
-const first = params.get('map') || localStorage.getItem(MAP_KEY);
-if (first && MAPS.some((m) => m.id === first)) openMap(first); else showHome();
+// The app opens on the start screen, with the last map used highlighted. ?map=<id> (for
+// testing) opens that map directly.
+if (MAPS.some((m) => m.id === params.get('map'))) openMap(params.get('map')); else showHome();

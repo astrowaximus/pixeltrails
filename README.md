@@ -31,8 +31,8 @@ Map data © OpenStreetMap contributors, available under the
 
 Hold the phone in landscape (portrait shows a "rotate your phone" message).
 
-1. Open the page in Chrome on Android, with Bluetooth on, and pick a map. The app remembers it and
-   opens it directly next time. **Back** (top left) returns to the maps; it is hidden while a run
+1. Open the page in Chrome on Android, with Bluetooth on, and pick a map. The start screen
+   highlights the last map you used. **Back** (top left) returns to the maps; it is hidden while a run
    is in progress (running or paused).
 2. **Connect** pairs the pod or the treadmill (first time: pick it in the chooser). Its dot shows
    the status: green when connected, red when the connection was lost. It stays connected when you
